@@ -1,0 +1,38 @@
+## @file
+#  SSL/TLS Wrapper Library Instance based on OpenSSL with Security Level 2
+#  (supports standard public RSA-2048 HTTPS CA & server certificates).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = TlsLibSecLevel2
+  MODULE_UNI_FILE                = TlsLib.uni
+  FILE_GUID                      = 9D2C4B1A-8E3F-4A5D-B6C7-1E2F3A4B5C6D
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = TlsLib|DXE_DRIVER DXE_CORE UEFI_APPLICATION UEFI_DRIVER
+
+[Sources]
+  InternalTlsLib.h
+  TlsInit.c
+  TlsConfig.c
+  TlsProcess.c
+  SysCall/inet_pton.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  CryptoPkg/CryptoPkg.dec
+
+[LibraryClasses]
+  BaseCryptLib
+  BaseMemoryLib
+  DebugLib
+  IntrinsicLib
+  MemoryAllocationLib
+  OpensslLib
+  SafeIntLib
+
+[BuildOptions]
+  CLANGPDB:*_*_X64_CC_FLAGS = -I$(WORKSPACE)/../Sources/edk2/CryptoPkg/Library/Include -I$(WORKSPACE)/../Sources/edk2/CryptoPkg/Library/OpensslLib/openssl/include -I$(WORKSPACE)/../Sources/edk2/CryptoPkg/Library/OpensslLib/OpensslGen/include -I$(WORKSPACE)/../Sources/edk2/CryptoPkg/Private

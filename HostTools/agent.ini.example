@@ -1,0 +1,65 @@
+# UEFI AI Agent Configuration (\EFI\AiAgent\agent.ini)
+# Copy this file to \EFI\AiAgent\agent.ini on your ESP partition.
+
+[llm]
+# --- Option 1: DeepSeek (Default) ---
+api_url = https://api.deepseek.com/chat/completions
+model = deepseek-chat
+api_key =
+
+# --- Option 2: OpenAI ---
+# api_url = https://api.openai.com/v1/chat/completions
+# model = gpt-4o-mini
+# api_key = sk-REPLACE_WITH_YOUR_KEY
+
+# --- Option 3: Google Gemini (OpenAI-compatible endpoint) ---
+# api_url = https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+# model = gemini-2.5-flash
+# api_key = AIza-REPLACE_WITH_YOUR_KEY
+
+# --- Option 4: Local QEMU Mock / Ollama Server ---
+# api_url = http://10.0.2.2:8080/v1/chat/completions
+# model = mock-uefi-agent
+# api_key =
+
+# --- Optional Multi-Provider Block ---
+# [llm.gateway]
+# api_url = http://10.0.2.2:8080/v1
+# api_key = sk-REPLACE_WITH_YOUR_KEY
+# tls_verify = false
+# models = model-a, model-b, model-c
+
+[security]
+# Path to Root CA bundle (.esl or .pem) on ESP
+ca_cert_path = \EFI\AiAgent\cacerts.esl
+tls_verify = true
+read_only = false
+# Optional fine-grained per-tool policies (comma-separated tool names; 'shell_ro' allows read-only shell cmds)
+# allow_tools = shell_ro,fs_write
+# ask_tools = nvram_set,hii_set,msr_write,mem_write
+# deny_tools = power_control
+# auto_approve = false
+
+[agent]
+timeout_sec = 120
+max_steps = 32
+max_tokens = 32768
+context_kb = 64
+auto_compact = true
+stream = true
+# reasoning_effort = off
+# Optional font binary on ESP for native CJK display
+font_path = \EFI\AiAgent\uifont.bin
+# Optional display tuning (auto | W:H, e.g. 16:9; auto | 100..250)
+# display_aspect = auto
+# display_scale = auto
+
+[network]
+# Optional HTTP/HTTPS reverse proxy base URL (forwards with X-Original-Url header)
+# http_proxy = http://192.168.1.10:18080
+prefer_ipv6 = false
+# Set use_static_ip = true only if DHCP is unavailable
+use_static_ip = false
+# local_ip = 192.168.1.120
+# subnet_mask = 255.255.255.0
+# gateway_ip = 192.168.1.1

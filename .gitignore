@@ -1,0 +1,32 @@
+# Build outputs
+Build/
+*.efi
+*.pdb
+*.obj
+*.lib
+*.dll
+*.fd
+*.img
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime configs, secrets, and generated assets
+agent.ini
+!HostTools/agent.ini.example
+wifi.ini
+cacerts.esl
+uifont.bin
+pinyin.bin
+
+# Editor / OS metadata
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Excluded third-party / experimental drivers
+Drivers/Mt7601/
+Drivers/MtProbe/

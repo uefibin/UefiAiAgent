@@ -1,0 +1,124 @@
+## @file
+#  UEFI Native AI Agent Application (GOP GUI + HTTPS/TLS + ReAct Tools).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = UefiAiAgent
+  FILE_GUID                      = 7F3A1D8E-9C4B-4E2F-A5D6-8E7F9A0B1C2D
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMain
+
+[Sources]
+  Main.c
+  Common.c
+  Config.c
+  Json.c
+  TlsCaLoader.c
+  HttpClient.c
+  LlmClient.c
+  SessionStore.c
+  PolicyAudit.c
+  AgentCore.c
+  UiDraw.c
+  UiIme.c
+  UiGop.c
+  UiFormat.c
+  Tools/ToolRegistry.c
+  Tools/ToolSysInfo.c
+  Tools/ToolPci.c
+  Tools/ToolFs.c
+  Tools/ToolNvram.c
+  Tools/ToolHii.c
+  Tools/ToolNetPower.c
+  Tools/SafeHwAccess.c
+  Tools/ToolHwAccess.c
+  Tools/ToolCpu.c
+  Tools/ToolStorage.c
+  Tools/ToolLua.c
+
+[Sources.X64]
+  Tools/X64/SafeHwAccess.nasm
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  NetworkPkg/NetworkPkg.dec
+  UefiAiAgentPkg/UefiAiAgentPkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  DebugLib
+  DevicePathLib
+  HttpLib
+  NetLib
+  IoLib
+  Lua54Lib
+
+[Protocols]
+  gEfiGraphicsOutputProtocolGuid                ## SOMETIMES_CONSUMES
+  gEfiSimpleTextInProtocolGuid                  ## SOMETIMES_CONSUMES
+  gEfiSimpleTextInputExProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiSimplePointerProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiAbsolutePointerProtocolGuid               ## SOMETIMES_CONSUMES
+  gEfiUsbIoProtocolGuid                         ## SOMETIMES_CONSUMES
+  gEfiSimpleFileSystemProtocolGuid              ## CONSUMES
+  gEfiLoadedImageProtocolGuid                   ## CONSUMES
+  gEfiHttpServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiHttpProtocolGuid                          ## SOMETIMES_CONSUMES
+  gEfiTlsProtocolGuid                           ## SOMETIMES_CONSUMES
+  gEfiTlsConfigurationProtocolGuid              ## SOMETIMES_CONSUMES
+  gEdkiiHttpCallbackProtocolGuid                ## SOMETIMES_PRODUCES
+  gEfiSmbiosProtocolGuid                        ## SOMETIMES_CONSUMES
+  gEfiPciIoProtocolGuid                         ## SOMETIMES_CONSUMES
+  gEfiBlockIoProtocolGuid                       ## SOMETIMES_CONSUMES
+  gEfiSimpleNetworkProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiIp4Config2ProtocolGuid                    ## SOMETIMES_CONSUMES
+  gEdkIIUsbEthProtocolGuid                      ## SOMETIMES_CONSUMES
+  gEfiNetworkInterfaceIdentifierProtocolGuid_31 ## SOMETIMES_CONSUMES
+  gEfiDpcProtocolGuid                           ## SOMETIMES_CONSUMES
+  gEfiManagedNetworkServiceBindingProtocolGuid  ## SOMETIMES_CONSUMES
+  gEfiArpServiceBindingProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiIp4ServiceBindingProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiUdp4ServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiDhcp4ServiceBindingProtocolGuid           ## SOMETIMES_CONSUMES
+  gEfiHash2ProtocolGuid                         ## SOMETIMES_CONSUMES
+  gEfiHash2ServiceBindingProtocolGuid           ## SOMETIMES_CONSUMES
+  gEfiTcp4ServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiTcp4ProtocolGuid                           ## SOMETIMES_CONSUMES
+  gEfiTcp6ProtocolGuid                           ## SOMETIMES_CONSUMES
+  gEfiDns4ServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiHttpUtilitiesProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiTlsServiceBindingProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiDevicePathToTextProtocolGuid              ## SOMETIMES_CONSUMES
+  gEfiDevicePathProtocolGuid                    ## SOMETIMES_CONSUMES
+  gEfiFirmwareVolume2ProtocolGuid               ## SOMETIMES_CONSUMES
+  gEfiSimpleTextOutProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiEdidActiveProtocolGuid                    ## SOMETIMES_CONSUMES
+  gEfiEdidDiscoveredProtocolGuid                ## SOMETIMES_CONSUMES
+  gEfiHiiDatabaseProtocolGuid                   ## SOMETIMES_CONSUMES
+  gEfiHiiConfigRoutingProtocolGuid              ## SOMETIMES_CONSUMES
+  gEfiHiiStringProtocolGuid                     ## SOMETIMES_CONSUMES
+  gEfiNvmExpressPassThruProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiAtaPassThruProtocolGuid                   ## SOMETIMES_CONSUMES
+  gEfiIp6ConfigProtocolGuid                     ## SOMETIMES_CONSUMES
+
+[Guids]
+  gEfiFileInfoGuid                              ## CONSUMES
+  gEfiFileSystemInfoGuid                        ## SOMETIMES_CONSUMES
+  gEfiTlsCaCertificateGuid                      ## SOMETIMES_PRODUCES
+  gEfiCertX509Guid                              ## SOMETIMES_CONSUMES
+  gEfiAcpi20TableGuid                           ## SOMETIMES_CONSUMES
+  gEfiAcpiTableGuid                             ## SOMETIMES_CONSUMES
+  gEfiGlobalVariableGuid                        ## SOMETIMES_CONSUMES
+  gUefiAiAgentPkgTokenSpaceGuid                 ## SOMETIMES_CONSUMES
