@@ -140,6 +140,5 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 ## Author & License
 
 - Author: **bin**
-- WeChat Official Account: **UEFI那点事**
 - Blog: <https://ay123.net>
 - License: [BSD-2-Clause-Patent](LICENSE)
