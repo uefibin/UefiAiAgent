@@ -1,52 +1,54 @@
 # UefiAiAgentPkg
 
-运行在 UEFI Pre-OS 阶段的原生 AI 硬件诊断与调试助手，基于 EDK II、GOP 图形界面与内嵌 Lua 5.4.7。
+**English** | [简体中文](README.zh-CN.md)
 
-![主界面](docs/images/home.png)
+Native Pre-OS AI hardware diagnostics and firmware debugging assistant built with EDK II, a GOP graphical UI, and embedded Lua 5.4.7.
 
-## 功能概览
+![Home UI](docs/images/home.png)
 
-- **原生 GOP 图形界面**：抗锯齿中英文字库、EDK II `.uni` + HII 国际化（`更多 → 语言` / `/lang`，支持 `PlatformLang` 自动识别）、升级 `F2` 拼音输入法（DP 分词、整句组词、简拼、MRU 词频记忆与扩展标点）、亮/暗色主题、鼠标与全键盘（`Tab` / `Shift+Tab`）操作，状态栏分辨率一键缩放（100%–300% + GOP 模式切换 + EDID DPI 自适应）。
-- **多模型 AI 对话**：兼容 OpenAI / DeepSeek / Gemini / Ollama 等 OpenAI-compatible 接口；支持流式输出、模型与推理等级（`Off` / `Low` / `Medium` / `High`）切换、上下文自动压缩、NVRAM 会话持久化与 `/resume`。
-- **36 个原生 UEFI / 硬件工具**：覆盖系统信息、SMBIOS / ACPI、PCIe 配置空间、内存 / MMIO / IO / CMOS / CPUID / MSR、磁盘 / LBA / SMART、ESP 文件、NVRAM 变量、启动项、HII 表单、网络与电源控制。
-- **内嵌 Lua 5.4.7 引擎**：不依赖 UEFI Shell，内置 `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` 原生模块。
-- **网络与安全**：支持 HTTPS / TLS 证书校验，提供独立网络驱动包（含 Android USB RNDIS / CDC-NCM / CDC-ECM）；支持只读模式、写入确认、回滚备份与 `audit.log` 审计。
+## Features
+
+- **Native GOP GUI**: Anti-aliased CJK/Latin font pack, EDK II `.uni` + HII i18n (**More → Language** / `/lang`, auto-matches UEFI `PlatformLang`), upgraded `F2` Pinyin IME (DP syllable segmentation, whole-sentence composition, initial-letter shorthand, MRU learning, and extended punctuation), Light/Dark themes, full mouse & keyboard navigation (`Tab` / `Shift+Tab`), and clickable status-bar display scaling (100%–300% + GOP mode switching + EDID DPI auto-scaling).
+- **Multi-Model AI Chat**: Works with OpenAI-compatible APIs (OpenAI / DeepSeek / Gemini / Ollama, etc.); supports SSE streaming, model & reasoning effort (`Off` / `Low` / `Medium` / `High`) switching, automatic context compaction, and NVRAM session persistence with `/resume`.
+- **36 Native UEFI / Hardware Tools**: Covers system info, SMBIOS / ACPI, PCIe config space, memory / MMIO / IO / CMOS / CPUID / MSR, disks / raw LBA / SMART, ESP files, NVRAM variables, boot entries, HII forms, network status, and power control.
+- **Embedded Lua 5.4.7 Engine**: No UEFI Shell required; built-in native `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` modules.
+- **Networking & Safety**: HTTPS / TLS certificate verification with a standalone network driver bundle (including Android USB RNDIS / CDC-NCM / CDC-ECM); supports read-only mode, write confirmation gate, rollback backups, and `audit.log` auditing.
 
 <table>
   <tr>
-    <td><img src="docs/images/chat-tools.png" alt="对话与工具调用" /></td>
-    <td><img src="docs/images/reasoning-menu.png" alt="模型与推理等级菜单" /></td>
+    <td><img src="docs/images/chat-tools.png" alt="Chat and tool calls" /></td>
+    <td><img src="docs/images/reasoning-menu.png" alt="Model and reasoning menu" /></td>
   </tr>
   <tr>
-    <td align="center"><sub>工具调用、Markdown 与代码块渲染</sub></td>
-    <td align="center"><sub>二级模型与推理等级菜单</sub></td>
+    <td align="center"><sub>Tool calls, Markdown, and code block rendering</sub></td>
+    <td align="center"><sub>Nested model and reasoning effort menu</sub></td>
   </tr>
 </table>
 
-## 编译方法
+## Build
 
-### 环境要求
+### Prerequisites
 
-- EDK II（包含 `MdePkg`、`MdeModulePkg`、`CryptoPkg`、`NetworkPkg`、`SecurityPkg`）
-- 工具链：`CLANGPDB`（默认）或适配后的 MSVC / GCC（当前仅 `X64`）
-- Python 3（用于生成证书包、字库与拼音词库）
+- EDK II (with `MdePkg`, `MdeModulePkg`, `CryptoPkg`, `NetworkPkg`, `SecurityPkg`)
+- Toolchain: `CLANGPDB` (default) or adapted MSVC / GCC (`X64` only)
+- Python 3 (for generating root CA bundles, UI fonts, and Pinyin dictionary)
 
-### 编译步骤
+### Build Steps
 
-将本仓库放到 EDK II 的 `PACKAGES_PATH` 下（目录名为 `UefiAiAgentPkg`），然后按需编译：
+Place this repository under EDK II's `PACKAGES_PATH` as `UefiAiAgentPkg`, then build as needed:
 
 ```powershell
-# 1. 编译主程序（输出：Build/UefiAiAgent/RELEASE_CLANGPDB/X64/UefiAiAgent.efi）
+# 1. Build the main app (output: Build/UefiAiAgent/RELEASE_CLANGPDB/X64/UefiAiAgent.efi)
 build -p UefiAiAgentPkg/UefiAiAgentPkg.dsc -a X64 -b RELEASE -t CLANGPDB
 
-# 2. 可选：编译独立网络与 USB 网卡驱动包（输出：Build/UefiAiAgentNetDrivers/RELEASE_CLANGPDB/X64/*.efi）
+# 2. Optional: build standalone network & USB Ethernet drivers (output: Build/UefiAiAgentNetDrivers/RELEASE_CLANGPDB/X64/*.efi)
 build -p UefiAiAgentPkg/UefiAiAgentNetDrivers.dsc -a X64 -b RELEASE -t CLANGPDB
 
-# 3. 可选：编译带 HTTP + TLS 的 OVMF 测试固件（适用于本项目 DevKit 目录结构）
+# 3. Optional: build OVMF firmware with HTTP + TLS (for this DevKit layout)
 powershell -File UefiAiAgentPkg/HostTools/build_ovmf_tls.ps1 -Target DEBUG
 ```
 
-### 生成运行资源
+### Generate Runtime Assets
 
 ```powershell
 python HostTools/gen_cacerts.py -o cacerts.esl
@@ -54,26 +56,26 @@ python HostTools/gen_ui_fonts.py -o uifont.bin
 python HostTools/gen_pinyin_dict.py -o pinyin.bin
 ```
 
-## 使用方法
+## Usage
 
-### 1. ESP 分区目录结构
+### 1. ESP Directory Layout
 
 ```text
 EFI/
 ├─ BOOT/
-│  └─ BOOTX64.EFI              # 可直接复制 UefiAiAgent.efi 作为默认启动项
+│  └─ BOOTX64.EFI              # Copy of UefiAiAgent.efi for default boot
 └─ AiAgent/
-   ├─ UefiAiAgent.efi          # 主程序
-   ├─ agent.ini                # 配置文件（由 HostTools/agent.ini.example 复制修改）
-   ├─ cacerts.esl              # HTTPS 根证书包
-   ├─ uifont.bin               # 抗锯齿中英文字库
-   ├─ pinyin.bin               # 拼音输入法词库
-   └─ Drivers/                 # 可选：独立网络 / USB RNDIS 驱动 .efi
+   ├─ UefiAiAgent.efi          # Main application
+   ├─ agent.ini                # Config file (copied from HostTools/agent.ini.example)
+   ├─ cacerts.esl              # HTTPS root CA bundle
+   ├─ uifont.bin               # Anti-aliased CJK/Latin font pack
+   ├─ pinyin.bin               # Pinyin IME dictionary
+   └─ Drivers/                 # Optional: standalone network / USB RNDIS .efi drivers
 ```
 
-### 2. 最小配置 (`\EFI\AiAgent\agent.ini`)
+### 2. Minimal Config (`\EFI\AiAgent\agent.ini`)
 
-完整选项见 [HostTools/agent.ini.example](HostTools/agent.ini.example)。
+See [HostTools/agent.ini.example](HostTools/agent.ini.example) for all options.
 
 ```ini
 [llm]
@@ -97,47 +99,47 @@ auto_compact = true
 # display_scale = auto
 ```
 
-### 3. 启动方式
+### 3. Booting
 
-- **物理机**：将上述 `EFI/` 目录拷入 FAT32 U 盘，关闭 Secure Boot（或自行签名）后从 U 盘启动。
-- **QEMU（DevKit 环境）**：
+- **Physical machine**: Copy the `EFI/` folder above onto a FAT32 USB drive, disable Secure Boot (or self-sign the `.efi` binaries), and boot from the USB drive.
+- **QEMU (DevKit layout)**:
 
 ```powershell
-# 正常启动（自动同步 ESP 文件）
+# Launch QEMU (automatically stages ESP files)
 powershell -File HostTools/run_qemu.ps1
 
-# 仅同步文件不启动
+# Stage files only without launching QEMU
 powershell -File HostTools/run_qemu.ps1 -StageOnly
 ```
 
-### 4. 常用快捷键与指令
+### 4. Shortcuts & Commands
 
-- **快捷键**：`Tab` / `Shift+Tab` 切换控件，`Enter` / `Space` 确认，`F2` / `Ctrl+Space` 切换中英文拼音，`PgUp` / `PgDn` 滚屏，`ESC` 返回输入框或中断请求。
+- **Shortcuts**: `Tab` / `Shift+Tab` cycle controls, `Enter` / `Space` confirm, `F2` / `Ctrl+Space` toggle Pinyin IME, `PgUp` / `PgDn` scroll, `ESC` returns to input or cancels active requests.
 
-| 指令 | 说明 |
+| Command | Description |
 | --- | --- |
-| `/help` | 查看帮助与全部指令 |
-| `/model` / `/models` | 查看或切换模型 |
-| `/reasoning [off\|low\|medium\|high]` | 设置模型推理等级 |
-| `/lua <代码>` / `/luafile <路径>` | 执行内嵌 Lua 5.4.7 脚本 |
-| `/run <工具> [JSON]` | 直接调用原生 UEFI / 硬件工具 |
-| `/resume` / `/compact` | 恢复 NVRAM 历史会话 / 压缩上下文 |
-| `/ro` / `/policy` / `/audit` / `/rollback` | 只读模式、策略、审计日志与回滚 |
-| `/lang [zh-CN\|en-US\|auto\|list]` | 通过 EDK II `.uni` / HII 切换界面语言 |
-| `/display [mode\|aspect\|scale]` | 查看或调整 GOP 分辨率、宽高比与缩放 |
-| `/net` / `/reconnect` / `/testapi` | 网络诊断、重连与 API 连通性测试 |
+| `/help` | Show help and all available commands |
+| `/model` / `/models` | List or switch the active model |
+| `/reasoning [off\|low\|medium\|high]` | Set model reasoning effort |
+| `/lua <code>` / `/luafile <path>` | Execute an embedded Lua 5.4.7 script |
+| `/run <tool> [JSON]` | Invoke a native UEFI / hardware tool directly |
+| `/resume` / `/compact` | Restore NVRAM sessions / compact context |
+| `/ro` / `/policy` / `/audit` / `/rollback` | Read-only mode, policy, audit log, and rollback |
+| `/lang [zh-CN\|en-US\|auto\|list]` | Switch UI language via EDK II `.uni` / HII |
+| `/display [mode\|aspect\|scale]` | Inspect or tune GOP mode, aspect ratio, and scale |
+| `/net` / `/reconnect` / `/testapi` | Network diagnostics, reconnect, and API test |
 
-## 注意事项
+## Notes
 
-- **硬件写入风险**：内存、MMIO、IO、MSR、PCIe、NVRAM、HII、磁盘 LBA 写入可能导致死机、数据损坏或无法启动。生产机建议启用 `read_only = true` 或保留默认二次确认。
-- **网络与证书**：固件需提供可用 UEFI 网络栈（或放入 `Drivers/`）；开启 `tls_verify = true` 时需确保 `\EFI\AiAgent\cacerts.esl` 存在且系统时间正常。
-- **敏感配置**：切勿将包含真实 `api_key` 的 `agent.ini` 或 `wifi.ini` 提交到仓库。
-- **Secure Boot**：自行编译的 `.efi` 默认未签名，测试需关闭 Secure Boot 或使用自有证书签名。
-- **协议说明**：本仓库主体采用 `BSD-2-Clause-Patent`，内嵌 Lua 5.4.7 遵循 MIT 协议。
+- **Hardware write risk**: Writes to memory, MMIO, IO, MSR, PCIe, NVRAM, HII, or raw disk LBAs can hang the machine, corrupt data, or prevent booting. Use `read_only = true` or keep interactive confirmation enabled on production hardware.
+- **Networking & TLS**: Firmware must provide a usable UEFI network stack (or place drivers in `Drivers/`). When `tls_verify = true`, ensure `\EFI\AiAgent\cacerts.esl` is present and the system clock is valid.
+- **Secrets hygiene**: Never commit `agent.ini` or `wifi.ini` containing real API keys or credentials.
+- **Secure Boot**: Self-built `.efi` binaries are unsigned by default; disable Secure Boot or sign with your own keys.
+- **License**: This repository is licensed under `BSD-2-Clause-Patent`; embedded Lua 5.4.7 is licensed under MIT.
 
-## 作者与协议
+## Author & License
 
-- 作者：**bin**
-- 公众号：**UEFI那点事**
-- 博客：<https://ay123.net>
-- 协议：[BSD-2-Clause-Patent](LICENSE)
+- Author: **bin**
+- WeChat Official Account: **UEFI那点事**
+- Blog: <https://ay123.net>
+- License: [BSD-2-Clause-Patent](LICENSE)
