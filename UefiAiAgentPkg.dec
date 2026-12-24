@@ -8,7 +8,7 @@
   DEC_SPECIFICATION              = 0x00010005
   PACKAGE_NAME                   = UefiAiAgentPkg
   PACKAGE_GUID                   = A8E14B2C-6F9D-4A1E-9C3B-7D5E2F1048A9
-  PACKAGE_VERSION                = 1.0
+  PACKAGE_VERSION                = 2.1
 
 [Includes]
   Include

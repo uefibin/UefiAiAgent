@@ -747,7 +747,7 @@ NormalizeDisplayCodepoint (
   IN UINT32  Cp
   )
 {
-  // Zero-width formatters, variation selectors & combining marks (e.g. U+FE0F, U+20E3 in '1️⃣')
+  // Zero-width formatters, variation selectors & combining marks (e.g. U+FE0F, U+20E3)
   if (((Cp >= 0xFE00) && (Cp <= 0xFE0F)) ||
       ((Cp >= 0x20D0) && (Cp <= 0x20FF)) ||
       ((Cp >= 0x0300) && (Cp <= 0x036F)) ||
@@ -767,15 +767,15 @@ NormalizeDisplayCodepoint (
   }
 
   if (Cp == 0x2705) {
-    return 0x2713; // ✅ -> ✓
+    return 0x2713; // check mark
   }
 
   if ((Cp == 0x274C) || (Cp == 0x274E)) {
-    return 0x2715; // ❌ -> ✕
+    return 0x2715; // cross mark
   }
 
   if (Cp == 0x2139) {
-    return 'i'; // ℹ -> i
+    return 'i'; // info icon -> i
   }
 
   return Cp;
@@ -846,7 +846,7 @@ LookupGlyphWithFallback (
     }
   }
 
-  // Fallback missing circled / parenthesized / period digits (①..⑨, ⑴..⑼, ⒈..⒐, ❶..❾, ➀..➈, ➊..➒) to ASCII '1'..'9'
+  // Fallback missing circled / parenthesized / period digits (1..9) to ASCII '1'..'9'
   {
     UINT32  DigitChar = 0;
     if ((Codepoint >= 0x2460) && (Codepoint <= 0x2468)) {

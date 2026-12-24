@@ -7,6 +7,7 @@
 
 #include "AgentUi.h"
 #include "AgentTools.h"
+#include "AgentStrings.h"
 #include "UiDraw.h"
 #include "UiIme.h"
 #include <Protocol/GraphicsOutput.h>
@@ -79,6 +80,13 @@ typedef enum {
   HIT_MODEL_ITEM,
   HIT_MODEL_PREV,
   HIT_MODEL_NEXT,
+  HIT_DISPLAY_PICKER,
+  HIT_DISPLAY_SCALE_ITEM,
+  HIT_DISPLAY_MENU_MODES,
+  HIT_DISPLAY_BACK,
+  HIT_DISPLAY_MODE_ITEM,
+  HIT_DISPLAY_MODE_PREV,
+  HIT_DISPLAY_MODE_NEXT,
   HIT_CARD_TOGGLE,
   HIT_CARD_COPY,
   HIT_TOOL_PREV_PAGE,
@@ -87,6 +95,9 @@ typedef enum {
   HIT_SLASH_PREV,
   HIT_SLASH_NEXT,
   HIT_BRAND_MENU,
+  HIT_BRAND_LANG_MENU,
+  HIT_BRAND_BACK,
+  HIT_BRAND_LANG_ITEM,
   HIT_BRAND_HELP,
   HIT_BRAND_ABOUT,
   HIT_MODAL_BACKDROP,
@@ -106,6 +117,16 @@ typedef enum {
   MODEL_POPUP_MODELS,
   MODEL_POPUP_REASONING
 } UI_MODEL_POPUP_VIEW;
+
+typedef enum {
+  DISPLAY_POPUP_ROOT = 0,
+  DISPLAY_POPUP_MODES
+} UI_DISPLAY_POPUP_VIEW;
+
+typedef enum {
+  BRAND_MENU_ROOT = 0,
+  BRAND_MENU_LANG
+} UI_BRAND_MENU_VIEW;
 
 typedef struct {
   BOOLEAN        Active;
@@ -165,6 +186,8 @@ typedef struct {
   UINT32                          PanelAspect1000;
   UINT32                          AspectOverride1000;
   UINT32                          ScaleOverridePct;
+  UINT32                          EffectiveScalePct;
+  UINT32                          AutoScalePct;
   INT32                           ModeOverride;
   CONST CHAR8                     *PanelArSource;
   UINT32                          ScaleMode;
@@ -210,11 +233,18 @@ typedef struct {
   UINT8                           ModelPopupView;
   UINTN                           ModelPopupSel;
   UINTN                           ModelPopupPage;
+  BOOLEAN                         DisplayPopupOpen;
+  UINT8                           DisplayPopupView;
+  UINTN                           DisplayPopupSel;
+  UINTN                           DisplayPopupPage;
+  INT32                           DispBtnX;
+  INT32                           DispBtnW;
   UINTN                           ToolGridPage;
   BOOLEAN                         SidebarCollapsed;
   BOOLEAN                         SidebarToolsOpen;
   BOOLEAN                         SidebarSysOpen;
   BOOLEAN                         BrandMenuOpen;
+  UINT8                           BrandMenuView;
   UINTN                           BrandMenuSel;
   UI_INFO_MODAL_KIND              InfoModalKind;
   UI_KB_FOCUS                     KbFocus;
@@ -455,6 +485,7 @@ FocusSortKey (
     case HIT_BRAND_MENU:
       return 12000U + (UINT32)((R->Y > 0) ? (R->Y * 2) : 0) + (UINT32)((R->X > 0) ? (R->X / 32) : 0);
 
+    case HIT_DISPLAY_PICKER:
     case HIT_IME_TOGGLE:
       return 16000U + (UINT32)((R->X > 0) ? R->X : 0);
 
@@ -573,6 +604,7 @@ RenderKbFocusRing (
   if (!mUi.KbFocus.Active ||
       mUi.BrandMenuOpen ||
       mUi.ModelPopupOpen ||
+      mUi.DisplayPopupOpen ||
       (mUi.InfoModalKind != UI_INFO_MODAL_NONE))
   {
     return;
@@ -602,6 +634,28 @@ AgentUiGetDarkTheme (
   )
 {
   return mUi.DarkMode;
+}
+
+BOOLEAN
+AgentUiSetLanguage (
+  IN CONST CHAR8  *LangCode
+  )
+{
+  if (!AgentStrSetLanguage (LangCode)) {
+    return FALSE;
+  }
+
+  AsciiSPrint (mUi.Config.Language, sizeof (mUi.Config.Language), "%a", AgentStrGetLanguage ());
+  UiImeResetPreedit (&mUi.Ime);
+  return TRUE;
+}
+
+CONST CHAR8 *
+AgentUiGetLanguage (
+  VOID
+  )
+{
+  return AgentStrGetLanguage ();
 }
 
 VOID
@@ -664,8 +718,8 @@ Utf8NextCharPos (
 #define UI_SLASH_VISIBLE_ROWS 8
 
 typedef struct {
-  CONST CHAR8  *Cmd;
-  CONST CHAR8  *Desc;
+  CONST CHAR8    *Cmd;
+  EFI_STRING_ID  DescId;
 } UI_SLASH_CMD;
 
 typedef struct {
@@ -675,49 +729,50 @@ typedef struct {
 } UI_SLASH_POPUP_ITEM;
 
 STATIC CONST UI_SLASH_CMD  mSlashCmds[] = {
-  { "/audit",     "查看变更审计日志" },
-  { "/auto",      "切换自动放行模式" },
-  { "/clear",     "清空当前对话显示" },
-  { "/compact",   "压缩当前上下文历史" },
-  { "/config",    "显示当前配置摘要" },
-  { "/context",   "查看上下文占用与设置" },
-  { "/display",   "查看或调整显示比例" },
-  { "/exit",      "退出 UEFI AI Agent" },
-  { "/export",    "导出对话记录到 ESP" },
-  { "/find",      "搜索并高亮历史消息" },
-  { "/help",      "显示帮助与指令说明" },
-  { "/lua ",      "执行内嵌 Lua 5.4 脚本" },
-  { "/luafile ",  "运行 ESP 上的 Lua 脚本文件" },
-  { "/memory",    "查看或添加长期记忆" },
-  { "/model",     "切换模型 (或 /model <名>)" },
-  { "/models",    "列出所有已配置模型" },
-  { "/net",       "查看网卡与 IP 状态" },
-  { "/netdebug",  "查看或切换网络调试日志" },
-  { "/new",       "开始新会话" },
-  { "/plan",      "查看或更新任务清单" },
-  { "/policy",    "查看或修改工具策略" },
-  { "/prompt",    "查看或设置系统提示词" },
-  { "/quit",      "退出 UEFI AI Agent" },
-  { "/raw",       "切换原始/美化输出" },
-  { "/reasoning ","设置推理等级 (off/low/medium/high)" },
-  { "/reconnect", "重新初始化网络栈" },
-  { "/resume",    "弹出历史会话列表恢复" },
-  { "/retry",     "重试上一条用户请求" },
-  { "/ro",        "切换只读保护模式" },
-  { "/rollback",  "回滚最近一次写入变更" },
-  { "/rules",     "查看 rules.md 规则" },
-  { "/run ",      "直接执行原生 UEFI 工具" },
-  { "/save",      "保存当前会话到槽位" },
-  { "/sessions",  "列出已保存的历史会话" },
-  { "/status",    "查看 Agent 运行状态" },
-  { "/steps",     "查看或设置最大步数" },
-  { "/stream",    "切换 SSE 流式输出" },
-  { "/swaphttp",  "切换 HTTP 驱动实例" },
-  { "/swaptls",   "切换 TLS 证书校验" },
-  { "/testapi",   "测试 LLM API 连通性" },
-  { "/theme",     "切换浅色/深色主题" },
-  { "/tools",     "列出所有原生工具" },
-  { "/undo",      "撤销上一轮对话" }
+  { "/audit",     STRING_TOKEN (STR_CMD_AUDIT) },
+  { "/auto",      STRING_TOKEN (STR_CMD_AUTO) },
+  { "/clear",     STRING_TOKEN (STR_CMD_CLEAR) },
+  { "/compact",   STRING_TOKEN (STR_CMD_COMPACT) },
+  { "/config",    STRING_TOKEN (STR_CMD_CONFIG) },
+  { "/context",   STRING_TOKEN (STR_CMD_CONTEXT) },
+  { "/display",   STRING_TOKEN (STR_CMD_DISPLAY) },
+  { "/exit",      STRING_TOKEN (STR_CMD_EXIT) },
+  { "/export",    STRING_TOKEN (STR_CMD_EXPORT) },
+  { "/find",      STRING_TOKEN (STR_CMD_FIND) },
+  { "/help",      STRING_TOKEN (STR_CMD_HELP) },
+  { "/lang",      STRING_TOKEN (STR_CMD_LANG) },
+  { "/lua ",      STRING_TOKEN (STR_CMD_LUA) },
+  { "/luafile ",  STRING_TOKEN (STR_CMD_LUAFILE) },
+  { "/memory",    STRING_TOKEN (STR_CMD_MEMORY) },
+  { "/model",     STRING_TOKEN (STR_CMD_MODEL) },
+  { "/models",    STRING_TOKEN (STR_CMD_MODELS) },
+  { "/net",       STRING_TOKEN (STR_CMD_NET) },
+  { "/netdebug",  STRING_TOKEN (STR_CMD_NETDEBUG) },
+  { "/new",       STRING_TOKEN (STR_CMD_NEW) },
+  { "/plan",      STRING_TOKEN (STR_CMD_PLAN) },
+  { "/policy",    STRING_TOKEN (STR_CMD_POLICY) },
+  { "/prompt",    STRING_TOKEN (STR_CMD_PROMPT) },
+  { "/quit",      STRING_TOKEN (STR_CMD_QUIT) },
+  { "/raw",       STRING_TOKEN (STR_CMD_RAW) },
+  { "/reasoning ",STRING_TOKEN (STR_CMD_REASONING) },
+  { "/reconnect", STRING_TOKEN (STR_CMD_RECONNECT) },
+  { "/resume",    STRING_TOKEN (STR_CMD_RESUME) },
+  { "/retry",     STRING_TOKEN (STR_CMD_RETRY) },
+  { "/ro",        STRING_TOKEN (STR_CMD_RO) },
+  { "/rollback",  STRING_TOKEN (STR_CMD_ROLLBACK) },
+  { "/rules",     STRING_TOKEN (STR_CMD_RULES) },
+  { "/run ",      STRING_TOKEN (STR_CMD_RUN) },
+  { "/save",      STRING_TOKEN (STR_CMD_SAVE) },
+  { "/sessions",  STRING_TOKEN (STR_CMD_SESSIONS) },
+  { "/status",    STRING_TOKEN (STR_CMD_STATUS) },
+  { "/steps",     STRING_TOKEN (STR_CMD_STEPS) },
+  { "/stream",    STRING_TOKEN (STR_CMD_STREAM) },
+  { "/swaphttp",  STRING_TOKEN (STR_CMD_SWAPHTTP) },
+  { "/swaptls",   STRING_TOKEN (STR_CMD_SWAPTLS) },
+  { "/testapi",   STRING_TOKEN (STR_CMD_TESTAPI) },
+  { "/theme",     STRING_TOKEN (STR_CMD_THEME) },
+  { "/tools",     STRING_TOKEN (STR_CMD_TOOLS) },
+  { "/undo",      STRING_TOKEN (STR_CMD_UNDO) }
 };
 
 STATIC UI_SLASH_POPUP_ITEM  mSlashPopupItems[UI_SLASH_MAX_ITEMS];
@@ -798,7 +853,7 @@ CollectSlashPopupItems (
     if (AgentAsciiStrniCmp (mSlashCmds[Idx].Cmd, Input, InputLen) == 0) {
       AsciiSPrint (Items[Count].InsertText, sizeof (Items[Count].InsertText), "%a", mSlashCmds[Idx].Cmd);
       AsciiSPrint (Items[Count].DisplayCmd, sizeof (Items[Count].DisplayCmd), "%a", mSlashCmds[Idx].Cmd);
-      AsciiSPrint (Items[Count].Desc, sizeof (Items[Count].Desc), "%a", mSlashCmds[Idx].Desc);
+      AsciiSPrint (Items[Count].Desc, sizeof (Items[Count].Desc), "%a", AgentStr (mSlashCmds[Idx].DescId));
       Count++;
     }
   }
@@ -2372,20 +2427,22 @@ RenderHeader (
   UiFillRect (Canvas, SideW + 21, 14, 1, 13, TogHover ? Theme->TextPrimary : Theme->TextSecondary);
   RegisterHitRect (SideW + 10, 7, 28, 28, HIT_SIDEBAR_TOGGLE, NULL);
 
-  // Right borderless ghost buttons
+  // Right borderless ghost buttons (dynamic widths for ZH/EN)
   Bx = (INT32)mUi.Width - 12;
 
-  Bw  = 50;
-  Bx -= Bw;
   {
-    BOOLEAN      QuitHover = IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_QUIT, NULL) ||
-                             IsKbFocusTarget (HIT_BTN_QUIT, 0, NULL);
-    CONST CHAR8  *QuitLbl  = "退出";
-    INT32        Qw        = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, QuitLbl, AsciiStrLen (QuitLbl));
-    INT32        Qx        = Bx + (Bw - Qw) / 2;
-    if (Qx < Bx + 4) {
-      Qx = Bx + 4;
-    }
+    CONST CHAR8  *QuitLbl   = AgentStr (STRING_TOKEN (STR_BTN_EXIT));
+    BOOLEAN      QuitHover;
+    INT32        Qw         = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, QuitLbl, AsciiStrLen (QuitLbl));
+    INT32        Qx;
+
+    Bw        = Qw + 18;
+    if (Bw < 44) { Bw = 44; }
+    Bx       -= Bw;
+    QuitHover = IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_QUIT, NULL) ||
+                IsKbFocusTarget (HIT_BTN_QUIT, 0, NULL);
+    Qx        = Bx + (Bw - Qw) / 2;
+    if (Qx < Bx + 4) { Qx = Bx + 4; }
 
     if (QuitHover) {
       UiFillRoundedRectAA (Canvas, Bx, 7, Bw, 28, 6, Theme->BgCardErr);
@@ -2398,38 +2455,53 @@ RenderHeader (
   // Subtle vertical divider separating Exit from utility buttons
   UiFillRect (Canvas, Bx - 7, 13, 1, 16, Theme->Border);
   Bx -= 13;
-  Bw  = 52;
-  Bx -= Bw;
-  DrawGhostButton (
-    Canvas,
-    Bx,
-    7,
-    Bw,
-    28,
-    mUi.DarkMode ? "浅色" : "深色",
-    mUi.DarkMode,
-    IsHoveredRect (Bx, 7, Bw, 28, HIT_THEME_TOGGLE, NULL),
-    Theme
-    );
-  RegisterHitRect (Bx, 7, Bw, 28, HIT_THEME_TOGGLE, NULL);
 
-  Bx -= 4;
-  Bw  = 50;
-  Bx -= Bw;
-  DrawGhostButton (Canvas, Bx, 7, Bw, 28, "清空", FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_CLEAR, NULL), Theme);
-  RegisterHitRect (Bx, 7, Bw, 28, HIT_BTN_CLEAR, NULL);
+  {
+    CONST CHAR8  *ThemeLbl = mUi.DarkMode ? AgentStr (STRING_TOKEN (STR_BTN_LIGHT)) : AgentStr (STRING_TOKEN (STR_BTN_DARK));
+    Bw  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ThemeLbl, AsciiStrLen (ThemeLbl)) + 18;
+    if (Bw < 44) { Bw = 44; }
+    Bx -= Bw;
+    DrawGhostButton (
+      Canvas,
+      Bx,
+      7,
+      Bw,
+      28,
+      ThemeLbl,
+      mUi.DarkMode,
+      IsHoveredRect (Bx, 7, Bw, 28, HIT_THEME_TOGGLE, NULL),
+      Theme
+      );
+    RegisterHitRect (Bx, 7, Bw, 28, HIT_THEME_TOGGLE, NULL);
+  }
 
-  Bx -= 4;
-  Bw  = 50;
-  Bx -= Bw;
-  DrawGhostButton (Canvas, Bx, 7, Bw, 28, "导出", FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_EXPORT, NULL), Theme);
-  RegisterHitRect (Bx, 7, Bw, 28, HIT_BTN_EXPORT, NULL);
+  {
+    CONST CHAR8  *ClrLbl = AgentStr (STRING_TOKEN (STR_BTN_CLEAR));
+    Bx -= 4;
+    Bw  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ClrLbl, AsciiStrLen (ClrLbl)) + 18;
+    if (Bw < 44) { Bw = 44; }
+    Bx -= Bw;
+    DrawGhostButton (Canvas, Bx, 7, Bw, 28, ClrLbl, FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_CLEAR, NULL), Theme);
+    RegisterHitRect (Bx, 7, Bw, 28, HIT_BTN_CLEAR, NULL);
+  }
+
+  {
+    CONST CHAR8  *ExpLbl = AgentStr (STRING_TOKEN (STR_BTN_EXPORT));
+    Bx -= 4;
+    Bw  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ExpLbl, AsciiStrLen (ExpLbl)) + 18;
+    if (Bw < 44) { Bw = 44; }
+    Bx -= Bw;
+    DrawGhostButton (Canvas, Bx, 7, Bw, 28, ExpLbl, FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_BTN_EXPORT, NULL), Theme);
+    RegisterHitRect (Bx, 7, Bw, 28, HIT_BTN_EXPORT, NULL);
+  }
 
   if (mUi.ScrollLinesFromBottom > 0) {
+    CONST CHAR8  *BotLbl = AgentStr (STRING_TOKEN (STR_BTN_BOTTOM));
     Bx -= 6;
-    Bw  = 72;
+    Bw  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, BotLbl, AsciiStrLen (BotLbl)) + 18;
+    if (Bw < 56) { Bw = 56; }
     Bx -= Bw;
-    DrawGhostButton (Canvas, Bx, 7, Bw, 28, "回到底部", FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_SCROLL_BOTTOM, NULL), Theme);
+    DrawGhostButton (Canvas, Bx, 7, Bw, 28, BotLbl, FALSE, IsHoveredRect (Bx, 7, Bw, 28, HIT_SCROLL_BOTTOM, NULL), Theme);
     RegisterHitRect (Bx, 7, Bw, 28, HIT_SCROLL_BOTTOM, NULL);
   }
 
@@ -2477,7 +2549,7 @@ RenderHeader (
     if ((mUi.SearchQuery[0] != '\0') && (Avail > 70)) {
       CHAR8  SqBuf[80];
       INT32  SqW;
-      AsciiSPrint (SqBuf, sizeof (SqBuf), "搜索: %a", mUi.SearchQuery);
+      AsciiSPrint (SqBuf, sizeof (SqBuf), AgentStr (STRING_TOKEN (STR_FIND_PREFIX_FMT)), mUi.SearchQuery);
       SqW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, SqBuf, AsciiStrLen (SqBuf)) + 14;
       if (SqW > Avail) {
         SqW = Avail;
@@ -2515,13 +2587,13 @@ RenderSidebar (
   UiFillRoundedRectAA (Canvas, 14, 13, 16, 16, 4, Theme->TextPrimary);
   UiFillCircleAA (Canvas, 22, 21, 3, Theme->BgSidebar);
   UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, 37, 13, "UEFI Agent", InnerW - 44, Theme->TextPrimary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 34, 14, "v2", 24, Theme->TextMuted);
+  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 42, 14, "v2.1", 34, Theme->TextMuted);
 
-  // "+ 新会话" CTA
+  // "+ New chat" CTA
   Y = 44;
   {
     BOOLEAN      Hover = IsHoveredRect (12, Y, InnerW, 34, HIT_BTN_NEW_SESSION, NULL);
-    CONST CHAR8  *Lbl  = "+ 新会话";
+    CONST CHAR8  *Lbl  = AgentStr (STRING_TOKEN (STR_BTN_NEW_CHAT));
     INT32        Lw    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, Lbl, AsciiStrLen (Lbl));
     UiFillRoundedRectAA (Canvas, 12, Y, InnerW, 34, 8, Hover ? Theme->BgHover : Theme->BgMain);
     UiDrawRoundedBorderAA (Canvas, 12, Y, InnerW, 34, 8, Hover ? Theme->BorderStrong : Theme->Border);
@@ -2529,7 +2601,7 @@ RenderSidebar (
     RegisterHitRect (12, Y, InnerW, 34, HIT_BTN_NEW_SESSION, NULL);
   }
 
-  // Expandable: 原生工具
+  // Expandable: Tools
   Y = 88;
   {
     BOOLEAN  Hover = IsHoveredRect (10, Y, SideW - 20, 28, HIT_SIDEBAR_TOOLS_TOGGLE, NULL);
@@ -2541,7 +2613,7 @@ RenderSidebar (
     AsciiSPrint (
       ToolHdr,
       sizeof (ToolHdr),
-      "原生工具 (%u)",
+      AgentStr (STRING_TOKEN (STR_SIDEBAR_TOOLS_FMT)),
       (UINT32)AgentToolsCount ()
       );
     DrawChevron (
@@ -2618,7 +2690,7 @@ RenderSidebar (
     Y += 4;
   }
 
-  // Expandable: 系统信息
+  // Expandable: System Info
   if (Y + 30 <= FooterY - 40) {
     BOOLEAN  Hover = IsHoveredRect (10, Y, SideW - 20, 28, HIT_SIDEBAR_SYS_TOGGLE, NULL);
     if (Hover) {
@@ -2638,7 +2710,7 @@ RenderSidebar (
       UI_FONT_REGULAR,
       32,
       Y + 6,
-      "系统信息",
+      AgentStr (STRING_TOKEN (STR_SIDEBAR_SYSINFO)),
       SideW - 46,
       Hover ? Theme->TextPrimary : Theme->TextSecondary
       );
@@ -2647,15 +2719,20 @@ RenderSidebar (
   }
 
   if (mUi.SidebarSysOpen && (Y + 98 <= FooterY - 12)) {
-    AsciiSPrint (Line, sizeof (Line), "UEFI %a · %a", mUi.Telemetry.UefiVersion, mUi.Telemetry.FirmwareVendor);
+    AsciiSPrint (Line, sizeof (Line), "UEFI %a \xC2\xB7 %a", mUi.Telemetry.UefiVersion, mUi.Telemetry.FirmwareVendor);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 20, Y + 2, Line, SideW - 32, Theme->TextSecondary);
     Y += 19;
 
-    AsciiSPrint (Line, sizeof (Line), "内存 %luMB · PCIe %u", mUi.Telemetry.TotalRamMb, (UINT32)mUi.Telemetry.PciDeviceCount);
+    AsciiSPrint (Line, sizeof (Line), AgentStr (STRING_TOKEN (STR_SYS_RAM_PCIE_FMT)), mUi.Telemetry.TotalRamMb, (UINT32)mUi.Telemetry.PciDeviceCount);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 20, Y + 2, Line, SideW - 32, Theme->TextMuted);
     Y += 19;
 
-    AsciiSPrint (Line, sizeof (Line), "网络: %a", mUi.Telemetry.LinkUp ? "已连接" : "未连接");
+    AsciiSPrint (
+      Line,
+      sizeof (Line),
+      AgentStr (STRING_TOKEN (STR_SYS_NET_FMT)),
+      mUi.Telemetry.LinkUp ? AgentStr (STRING_TOKEN (STR_NET_UP)) : AgentStr (STRING_TOKEN (STR_NET_DOWN))
+      );
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 20, Y + 2, Line, SideW - 32, Theme->TextMuted);
     Y += 19;
 
@@ -2668,7 +2745,7 @@ RenderSidebar (
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 20, Y + 2, Line, SideW - 32, Theme->TextMuted);
     Y += 19;
 
-    AsciiSPrint (Line, sizeof (Line), "证书: %a", mUi.Telemetry.TlsCaStatus);
+    AsciiSPrint (Line, sizeof (Line), AgentStr (STRING_TOKEN (STR_SYS_CA_FMT)), mUi.Telemetry.TlsCaStatus);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 20, Y + 2, Line, SideW - 32, Theme->TextMuted);
     Y += 22;
   }
@@ -2676,25 +2753,26 @@ RenderSidebar (
   // Divider before saved sessions
   Y += 6;
   if (Y + 46 <= FooterY) {
-    INT32    MgrW  = 34;
-    INT32    MgrX  = SideW - 14 - MgrW;
-    BOOLEAN  Hover;
+    CONST CHAR8  *MgrLbl = AgentStr (STRING_TOKEN (STR_BTN_MANAGE));
+    INT32        MgrW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, MgrLbl, AsciiStrLen (MgrLbl)) + 4;
+    INT32        MgrX    = SideW - 14 - MgrW;
+    BOOLEAN      Hover;
 
     UiFillRect (Canvas, 14, Y, SideW - 28, 1, Theme->Border);
     Y += 10;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 16, Y, "历史会话", 100, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 16, Y, AgentStr (STRING_TOKEN (STR_SIDEBAR_SESSIONS)), MgrX - 20, Theme->TextMuted);
     Hover = IsHoveredRect (MgrX - 4, Y - 2, MgrW + 8, 20, HIT_BTN_RESUME_MODAL, NULL);
     if (Hover) {
       UiFillRoundedRectAA (Canvas, MgrX - 4, Y - 2, MgrW + 8, 20, 4, Theme->BgHover);
     }
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, MgrX, Y, "管理", MgrW + 4, Hover ? Theme->TextPrimary : Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, MgrX, Y, MgrLbl, MgrW + 4, Hover ? Theme->TextPrimary : Theme->TextMuted);
     RegisterHitRect (MgrX - 4, Y - 2, MgrW + 8, 20, HIT_BTN_RESUME_MODAL, NULL);
     Y += 24;
 
     if (mUi.SessionCount == 0) {
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 16, Y + 2, "暂无保存会话", SideW - 32, Theme->TextMuted);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 16, Y + 2, AgentStr (STRING_TOKEN (STR_NO_SESSIONS)), SideW - 32, Theme->TextMuted);
     } else {
       for (Idx = 0; Idx < mUi.SessionCount; Idx++) {
         CONST AGENT_SESSION_SLOT_INFO  *Info     = &mUi.Sessions[Idx];
@@ -2716,11 +2794,11 @@ RenderSidebar (
         if (Info->Title[0] != '\0') {
           AsciiSPrint (TitleBuf, sizeof (TitleBuf), "%a", Info->Title);
         } else {
-          AsciiSPrint (TitleBuf, sizeof (TitleBuf), "会话 #%u", (UINT32)(Info->Slot + 1U));
+          AsciiSPrint (TitleBuf, sizeof (TitleBuf), AgentStr (STRING_TOKEN (STR_SESSION_DEFAULT_FMT)), (UINT32)(Info->Slot + 1U));
         }
 
         if (IsActive || ItemHover) {
-          AsciiSPrint (CntBuf, sizeof (CntBuf), "%u条", (UINT32)Info->MsgCount);
+          AsciiSPrint (CntBuf, sizeof (CntBuf), AgentStr (STRING_TOKEN (STR_SESSION_COUNT_FMT)), (UINT32)Info->MsgCount);
           CntW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CntBuf, AsciiStrLen (CntBuf));
           UiDrawText (
             Canvas,
@@ -2752,7 +2830,7 @@ RenderSidebar (
     }
   }
 
-  // Clickable lightweight sidebar footer ("更多")
+  // Clickable lightweight sidebar footer ("More")
   {
     BOOLEAN                        BrandHover = IsHoveredRect (8, FooterY + 6, SideW - 16, 34, HIT_BRAND_MENU, NULL);
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL  FooterFg   = (BrandHover || mUi.BrandMenuOpen) ? Theme->TextPrimary : Theme->TextSecondary;
@@ -2768,7 +2846,7 @@ RenderSidebar (
     UiFillRect (Canvas, 18, FooterY + 18, 14, 1, FooterFg);
     UiFillRect (Canvas, 18, FooterY + 22, 14, 1, FooterFg);
     UiFillRect (Canvas, 18, FooterY + 26, 14, 1, FooterFg);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 40, FooterY + 15, "更多", SideW - 76, FooterFg);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 40, FooterY + 15, AgentStr (STRING_TOKEN (STR_SIDEBAR_MORE)), SideW - 76, FooterFg);
     DrawChevron (Canvas, SideW - 22, FooterY + 23, mUi.BrandMenuOpen ? CHEVRON_DOWN : CHEVRON_UP, Theme->TextMuted);
     RegisterHitRect (8, FooterY + 6, SideW - 16, 34, HIT_BRAND_MENU, NULL);
   }
@@ -2809,28 +2887,30 @@ RenderWelcomeEmptyState (
   IN     CONST UI_THEME  *Theme
   )
 {
-  STATIC CONST CHAR8  *Titles[3] = {
-    "硬件体检",
-    "查看 PCIe 与 ACPI",
-    "分析启动项"
+  STATIC CONST EFI_STRING_ID  TitleIds[3]  = {
+    STRING_TOKEN (STR_WELCOME_T1),
+    STRING_TOKEN (STR_WELCOME_T2),
+    STRING_TOKEN (STR_WELCOME_T3)
   };
-  STATIC CONST CHAR8  *Descs[3] = {
-    "CPU、内存与固件概览",
-    "扫描设备拓扑与电源表",
-    "检查 BootOrder 与磁盘分区"
+  STATIC CONST EFI_STRING_ID  DescIds[3]   = {
+    STRING_TOKEN (STR_WELCOME_D1),
+    STRING_TOKEN (STR_WELCOME_D2),
+    STRING_TOKEN (STR_WELCOME_D3)
   };
-  STATIC CONST CHAR8  *Prompts[3] = {
-    "请对当前主机进行一次全面硬件与固件状态体检",
-    "请扫描当前系统的 PCIe 设备和 ACPI 表并做简要汇总",
-    "请检查当前 UEFI 启动项顺序、磁盘分区和引导文件状态"
+  STATIC CONST EFI_STRING_ID  PromptIds[3] = {
+    STRING_TOKEN (STR_WELCOME_P1),
+    STRING_TOKEN (STR_WELCOME_P2),
+    STRING_TOKEN (STR_WELCOME_P3)
   };
-
+  CONST CHAR8  *Titles[3];
+  CONST CHAR8  *Descs[3];
+  CONST CHAR8  *Prompts[3];
   INT32        AvailH = BottomY - TopY;
   INT32        BlockH = 172;
   INT32        StartY = TopY + (AvailH - BlockH) / 2;
   INT32        CenterX = ColX + ColW / 2;
   CONST CHAR8  *Heading = "UEFI Native AI Agent";
-  CONST CHAR8  *Sub     = "Pre-OS 硬件诊断 · 固件调试 · Lua 脚本引擎";
+  CONST CHAR8  *Sub     = AgentStr (STRING_TOKEN (STR_WELCOME_SUB));
   INT32        HeadW;
   INT32        SubW;
   INT32        Gap    = 12;
@@ -2839,6 +2919,12 @@ RenderWelcomeEmptyState (
   INT32        CardH  = 72;
   INT32        CardsY;
   INT32        Idx;
+
+  for (Idx = 0; Idx < 3; Idx++) {
+    Titles[Idx]  = AgentStr (TitleIds[Idx]);
+    Descs[Idx]   = AgentStr (DescIds[Idx]);
+    Prompts[Idx] = AgentStr (PromptIds[Idx]);
+  }
 
   if (StartY < TopY + 8) {
     StartY = TopY + 8;
@@ -3572,7 +3658,9 @@ RenderChatArea (
     if (R->Kind == ROW_COLLAPSE_TOGGLE) {
       CHAR8        LabelBuf[96];
       CONST CHAR8  *TitleDisp = (R->HeaderTitle != NULL) ? R->HeaderTitle : "";
-      INT32        CopyBtnW   = R->IsCollapsed ? 0 : 44;
+      CONST CHAR8  *CpLbl     = AgentStr (STRING_TOKEN (STR_BTN_COPY));
+      INT32        CpTxtW     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CpLbl, AsciiStrLen (CpLbl));
+      INT32        CopyBtnW   = R->IsCollapsed ? 0 : (CpTxtW + 14);
       INT32        TogHitW    = ColW - CopyBtnW;
       BOOLEAN      Hover      = IsHoveredRect (ColX, CurY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL);
       INT32        LblW;
@@ -3584,19 +3672,19 @@ RenderChatArea (
       }
 
       if (R->Role == MSG_REASONING) {
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), "思考过程");
+        AsciiSPrint (LabelBuf, sizeof (LabelBuf), "%a", AgentStr (STRING_TOKEN (STR_CARD_THINKING)));
       } else if (R->Role == MSG_TOOL_CALL) {
         if (AgentAsciiStrniCmp (TitleDisp, "CALL ", 5) == 0) {
           TitleDisp += 5;
         }
 
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), ">_ 调用 %a", (TitleDisp[0] != '\0') ? TitleDisp : "tool");
+        AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_CALL_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
       } else {
         if (AgentAsciiStrniCmp (TitleDisp, "RESULT ", 7) == 0) {
           TitleDisp += 7;
         }
 
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), ">_ %a 结果", (TitleDisp[0] != '\0') ? TitleDisp : "tool");
+        AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_RESULT_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
       }
 
       LblW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, LabelBuf, AsciiStrLen (LabelBuf));
@@ -3615,7 +3703,7 @@ RenderChatArea (
       if (R->IsCollapsed && (R->LineStart != NULL) && (R->LineLen > 0) && (ColX + TogHitW - EndX - ChevW > 60)) {
         INT32  PrevMax = ColX + TogHitW - EndX - ChevW - 22;
         INT32  DrawnEnd;
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX, CurY + UI_ROW_TEXT_Y, "  ·  ", 24, Theme->TextMuted);
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX, CurY + UI_ROW_TEXT_Y, "  \xC2\xB7  ", 24, Theme->TextMuted);
         DrawnEnd = UiDrawTextRange (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX + 20, CurY + UI_ROW_TEXT_Y, R->LineStart, R->LineLen, PrevMax, Theme->TextMuted);
         EndX     = DrawnEnd;
       }
@@ -3632,14 +3720,14 @@ RenderChatArea (
 
       RegisterHitRectParam (ColX, CurY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL, (INT32)R->MsgIdx);
       if (!R->IsCollapsed) {
-        INT32    Cx      = ColX + ColW - 44;
-        BOOLEAN  CpHover = IsHoveredRect (Cx, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
+        INT32    Cx      = ColX + ColW - CopyBtnW;
+        BOOLEAN  CpHover = IsHoveredRect (Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
         if (CpHover) {
-          UiFillRoundedRectAA (Canvas, Cx, CurY + 2, 44, UI_ROW_H - 4, 4, Theme->BgHover);
+          UiFillRoundedRectAA (Canvas, Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
         }
 
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Cx + 6, CurY + UI_ROW_TEXT_Y, "复制", 36, CpHover ? Theme->TextPrimary : Theme->TextMuted);
-        RegisterHitRectParam (Cx, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Cx + 7, CurY + UI_ROW_TEXT_Y, CpLbl, CpTxtW + 2, CpHover ? Theme->TextPrimary : Theme->TextMuted);
+        RegisterHitRectParam (Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
       }
 
       CurY += UI_ROW_H;
@@ -3647,18 +3735,21 @@ RenderChatArea (
     }
 
     if (R->Kind == ROW_MSG_FOOTER) {
-      INT32        CpX     = ColX;
-      BOOLEAN      CpHover = IsHoveredRect (CpX, CurY + 2, 42, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
-      CONST CHAR8  *Model  = (R->HeaderTitle != NULL) ? R->HeaderTitle : "";
+      CONST CHAR8  *CpLbl   = AgentStr (STRING_TOKEN (STR_BTN_COPY));
+      INT32        CpTxtW   = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CpLbl, AsciiStrLen (CpLbl));
+      INT32        CpBtnW   = CpTxtW + 10;
+      INT32        CpX      = ColX;
+      BOOLEAN      CpHover  = IsHoveredRect (CpX, CurY + 2, CpBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
+      CONST CHAR8  *Model   = (R->HeaderTitle != NULL) ? R->HeaderTitle : "";
       if (CpHover) {
-        UiFillRoundedRectAA (Canvas, CpX, CurY + 2, 42, UI_ROW_H - 4, 4, Theme->BgHover);
+        UiFillRoundedRectAA (Canvas, CpX, CurY + 2, CpBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
       }
 
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CpX + 4, CurY + UI_ROW_TEXT_Y, "复制", 36, CpHover ? Theme->TextPrimary : Theme->TextMuted);
-      RegisterHitRectParam (CpX, CurY + 2, 42, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CpX + 5, CurY + UI_ROW_TEXT_Y, CpLbl, CpTxtW + 2, CpHover ? Theme->TextPrimary : Theme->TextMuted);
+      RegisterHitRectParam (CpX, CurY + 2, CpBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
 
       if (Model[0] != '\0') {
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CpX + 52, CurY + UI_ROW_TEXT_Y, Model, ColW - 60, R->SearchMatch ? Theme->AccentAmber : Theme->TextMuted);
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CpX + CpBtnW + 10, CurY + UI_ROW_TEXT_Y, Model, ColW - CpBtnW - 14, R->SearchMatch ? Theme->AccentAmber : Theme->TextMuted);
       }
 
       CurY += UI_ROW_H;
@@ -3697,7 +3788,13 @@ RenderChatArea (
 
     if (R->Kind == ROW_CARD_HEADER) {
       CONST CHAR8  *TitleDisp = (R->HeaderTitle != NULL) ? R->HeaderTitle : ((R->Role == MSG_ERROR) ? "ERROR" : "INFO");
-      INT32        BtnsLeftX  = CardX + CardW - 12 - 44 - (R->CanCollapse ? 48 : 0);
+      CONST CHAR8  *CpLbl     = AgentStr (STRING_TOKEN (STR_BTN_COPY));
+      INT32        CpTxtW     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CpLbl, AsciiStrLen (CpLbl));
+      INT32        CpBtnW     = CpTxtW + 14;
+      CONST CHAR8  *TogLbl    = R->IsCollapsed ? AgentStr (STRING_TOKEN (STR_BTN_EXPAND)) : AgentStr (STRING_TOKEN (STR_BTN_COLLAPSE));
+      INT32        TogTxtW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, TogLbl, AsciiStrLen (TogLbl));
+      INT32        TogBtnW    = TogTxtW + 14;
+      INT32        BtnsLeftX  = CardX + CardW - 12 - CpBtnW - (R->CanCollapse ? (TogBtnW + 4) : 0);
       INT32        AvailTitleW = BtnsLeftX - CardTextX - 6;
       INT32        Tw;
       INT32        BtnX = CardX + CardW - 10;
@@ -3734,26 +3831,25 @@ RenderChatArea (
           );
       }
 
-      BtnX   -= 44;
-      CpHover = IsHoveredRect (BtnX, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
+      BtnX   -= CpBtnW;
+      CpHover = IsHoveredRect (BtnX, CurY + 2, CpBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
       if (CpHover) {
-        UiFillRoundedRectAA (Canvas, BtnX, CurY + 2, 44, UI_ROW_H - 4, 4, Theme->BgHover);
+        UiFillRoundedRectAA (Canvas, BtnX, CurY + 2, CpBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
       }
 
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnX + 6, CurY + UI_ROW_TEXT_Y, "复制", 36, CpHover ? Theme->TextPrimary : Theme->TextMuted);
-      RegisterHitRectParam (BtnX, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnX + 7, CurY + UI_ROW_TEXT_Y, CpLbl, CpTxtW + 2, CpHover ? Theme->TextPrimary : Theme->TextMuted);
+      RegisterHitRectParam (BtnX, CurY + 2, CpBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
 
       if (R->CanCollapse) {
-        CONST CHAR8  *TogLbl  = R->IsCollapsed ? "展开" : "折叠";
-        BOOLEAN      TogHover;
-        BtnX    -= 46;
-        TogHover = IsHoveredRect (BtnX, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL);
+        BOOLEAN  TogHover;
+        BtnX    -= (TogBtnW + 4);
+        TogHover = IsHoveredRect (BtnX, CurY + 2, TogBtnW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL);
         if (TogHover) {
-          UiFillRoundedRectAA (Canvas, BtnX, CurY + 2, 44, UI_ROW_H - 4, 4, Theme->BgHover);
+          UiFillRoundedRectAA (Canvas, BtnX, CurY + 2, TogBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
         }
 
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnX + 6, CurY + UI_ROW_TEXT_Y, TogLbl, 36, TogHover ? Theme->TextPrimary : Theme->TextMuted);
-        RegisterHitRectParam (BtnX, CurY + 2, 44, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL, (INT32)R->MsgIdx);
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnX + 7, CurY + UI_ROW_TEXT_Y, TogLbl, TogTxtW + 2, TogHover ? Theme->TextPrimary : Theme->TextMuted);
+        RegisterHitRectParam (BtnX, CurY + 2, TogBtnW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL, (INT32)R->MsgIdx);
       }
     } else if ((R->Kind == ROW_H1) || (R->Kind == ROW_H2) || (R->Kind == ROW_H3)) {
       DrawStyledInlineText (Canvas, BaseX, CurY + UI_ROW_TEXT_Y, R->LineStart, R->LineLen, MaxW, Theme->TextPrimary, TRUE, R->StartBold, TRUE, UI_FONT_BOLD, R->ParaEnd, Theme);
@@ -3899,7 +3995,7 @@ RenderComposer (
       UI_FONT_REGULAR,
       CardX + 16,
       CardY + 12,
-      "发送消息，输入 / 调用指令（F2 切换拼音）...",
+      AgentStr (STRING_TOKEN (STR_INPUT_PLACEHOLDER)),
       CardW - 32,
       Theme->TextMuted
       );
@@ -3965,7 +4061,9 @@ RenderComposer (
 
   // Bottom-left: Execution policy pill (+ optional read-only pill)
   {
-    CONST CHAR8  *PolLbl = mUi.AutoApprove ? "直接执行" : "询问确认";
+    CONST CHAR8  *PolLbl = mUi.AutoApprove
+                           ? AgentStr (STRING_TOKEN (STR_POLICY_AUTO))
+                           : AgentStr (STRING_TOKEN (STR_POLICY_ASK));
     INT32        PolW   = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, PolLbl, AsciiStrLen (PolLbl)) + 32;
     INT32        PolX   = CardX + 12;
     BOOLEAN      Hover  = IsHoveredRect (PolX, CtrlY, PolW, 26, HIT_CONFIRM_TOGGLE, NULL);
@@ -3986,16 +4084,18 @@ RenderComposer (
     RegisterHitRect (PolX, CtrlY, PolW, 26, HIT_CONFIRM_TOGGLE, NULL);
 
     if (mUi.Config.ReadOnlyMode) {
-      INT32    RoX     = PolX + PolW + 8;
-      INT32    RoW     = 48;
-      BOOLEAN  RoHover = IsHoveredRect (RoX, CtrlY, RoW, 26, HIT_RO_TOGGLE, NULL);
+      CONST CHAR8  *RoLbl  = AgentStr (STRING_TOKEN (STR_BADGE_RO));
+      INT32        RoTxtW  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, RoLbl, AsciiStrLen (RoLbl));
+      INT32        RoX     = PolX + PolW + 8;
+      INT32        RoW     = RoTxtW + 20;
+      BOOLEAN      RoHover = IsHoveredRect (RoX, CtrlY, RoW, 26, HIT_RO_TOGGLE, NULL);
       UiFillRoundedRectAA (Canvas, RoX, CtrlY, RoW, 26, 13, RoHover ? Theme->BgHover : Theme->BgPill);
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, RoX + 10, CtrlY + 5, "只读", RoW - 12, Theme->TextSecondary);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, RoX + 10, CtrlY + 5, RoLbl, RoTxtW + 2, Theme->TextSecondary);
       RegisterHitRect (RoX, CtrlY, RoW, 26, HIT_RO_TOGGLE, NULL);
     }
   }
 
-  // Bottom-right: Circular Send (↑) / Stop (■) button + Model picker pill
+  // Bottom-right: Circular Send (up arrow) / Stop (square) button + Model picker pill
   {
     INT32        BtnSize  = 30;
     INT32        BtnX     = CardX + CardW - 12 - BtnSize;
@@ -4028,7 +4128,7 @@ RenderComposer (
                                                  ? (SendHover ? Theme->PrimaryHover : Theme->Primary)
                                                  : Theme->ToggleOff;
       UiFillCircleAA (Canvas, Cx, Cy, 15, BgCol);
-      // Upward arrow ↑ drawn cleanly in pixels
+      // Upward arrow drawn cleanly in pixels
       UiFillRect (Canvas, Cx - 1, Cy - 5, 2, 11, Theme->PrimaryText);
       UiFillRect (Canvas, Cx - 2, Cy - 4, 4, 2, Theme->PrimaryText);
       UiFillRect (Canvas, Cx - 4, Cy - 2, 2, 2, Theme->PrimaryText);
@@ -4117,10 +4217,14 @@ RenderImePopup (
   INT32  BadgeW;
   INT32  PrevX;
   INT32  NextX;
-  INT32  CandX;
-  UINTN  Idx;
-  BOOLEAN HasPrev;
-  BOOLEAN HasNext;
+  INT32        CandX;
+  UINTN        Idx;
+  UINTN        VisCount = 0;
+  BOOLEAN      HasPrev;
+  BOOLEAN      HasNext;
+  CONST CHAR8  *PreDisp;
+  CHAR8        PgBuf[24];
+  INT32        PgW = 0;
 
   if (!mUi.Ime.Enabled || (mUi.Ime.PreeditLen == 0)) {
     return;
@@ -4140,31 +4244,51 @@ RenderImePopup (
   Row1Y = PopY + 7;
   Row2Y = PopY + 34;
 
-  // Row 1: Preedit pill + shortcut hint + page buttons
-  BadgeW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, mUi.Ime.Preedit, mUi.Ime.PreeditLen) + 18;
+  // Row 1: Segmented preedit pill + shortcut hint + page counter + page buttons
+  PreDisp = (mUi.Ime.SegDisplay[0] != '\0') ? mUi.Ime.SegDisplay : mUi.Ime.Preedit;
+  BadgeW  = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, PreDisp, AsciiStrLen (PreDisp)) + 18;
   if (BadgeW < 44) {
     BadgeW = 44;
   }
 
-  UiFillRoundedRectAA (Canvas, PopX + 10, Row1Y, BadgeW, 22, 6, Theme->Primary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 19, Row1Y + 3, mUi.Ime.Preedit, BadgeW - 12, Theme->PrimaryText);
+  if (BadgeW > PopW / 2) {
+    BadgeW = PopW / 2;
+  }
 
-  UiDrawText (
-    Canvas,
-    &mUi.FontPack,
-    UI_FONT_REGULAR,
-    PopX + 18 + BadgeW,
-    Row1Y + 3,
-    "1-9 选词 · Space 首选 · -/= 翻页 · Enter 英文",
-    PopW - BadgeW - 110,
-    Theme->TextMuted
-    );
+  UiFillRoundedRectAA (Canvas, PopX + 10, Row1Y, BadgeW, 22, 6, Theme->Primary);
+  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 19, Row1Y + 3, PreDisp, BadgeW - 14, Theme->PrimaryText);
 
   HasPrev = (mUi.Ime.PageStart > 0);
-  HasNext = (mUi.Ime.PageStart + UI_IME_PAGE_SIZE < mUi.Ime.CandCount);
+  HasNext = (mUi.Ime.PageStart + ((mUi.Ime.VisibleOnPage > 0) ? mUi.Ime.VisibleOnPage : UI_IME_PAGE_SIZE) < mUi.Ime.CandCount);
 
   NextX = PopX + PopW - 36;
   PrevX = NextX - 30;
+  PgBuf[0] = '\0';
+  if (mUi.Ime.CandCount > UI_IME_PAGE_SIZE) {
+    UINTN  Step    = (mUi.Ime.VisibleOnPage > 0) ? mUi.Ime.VisibleOnPage : UI_IME_PAGE_SIZE;
+    UINTN  CurPg   = mUi.Ime.PageStackDepth + 1U;
+    UINTN  TotPg   = (mUi.Ime.CandCount + Step - 1U) / Step;
+    if (TotPg < CurPg) { TotPg = CurPg; }
+    AsciiSPrint (PgBuf, sizeof (PgBuf), "%u/%u", (UINT32)CurPg, (UINT32)TotPg);
+    PgW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, PgBuf, AsciiStrLen (PgBuf)) + 8;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, PrevX - PgW - 2, Row1Y + 3, PgBuf, PgW, Theme->TextMuted);
+  }
+
+  {
+    INT32  HintAvail = (PrevX - PgW - 10) - (PopX + 18 + BadgeW);
+    if (HintAvail > 80) {
+      UiDrawText (
+        Canvas,
+        &mUi.FontPack,
+        UI_FONT_REGULAR,
+        PopX + 18 + BadgeW,
+        Row1Y + 3,
+        AgentStr (STRING_TOKEN (STR_IME_HINT)),
+        HintAvail,
+        Theme->TextMuted
+        );
+    }
+  }
 
   UiDrawButton (
     Canvas,
@@ -4200,19 +4324,33 @@ RenderImePopup (
     RegisterHitRect (NextX, Row1Y, 26, 22, HIT_IME_NEXT_PAGE, NULL);
   }
 
-  // Row 2: Clickable candidate chips (up to 9 per page)
+  // Row 2: Clickable candidate chips (up to UI_IME_PAGE_SIZE per page)
   CandX = PopX + 10;
   if (mUi.Ime.CandCount == 0) {
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CandX, Row2Y + 4, "(无匹配词条，按 Enter 输入英文或 Backspace 修改)", PopW - 20, Theme->TextMuted);
+    mUi.Ime.VisibleOnPage = 0;
+    UiDrawText (
+      Canvas,
+      &mUi.FontPack,
+      UI_FONT_REGULAR,
+      CandX,
+      Row2Y + 4,
+      AgentStr (STRING_TOKEN (STR_IME_NO_MATCH)),
+      PopW - 20,
+      Theme->TextMuted
+      );
     return;
+  }
+
+  if (mUi.Ime.PageStart >= mUi.Ime.CandCount) {
+    mUi.Ime.PageStart = 0;
   }
 
   for (Idx = 0; Idx < UI_IME_PAGE_SIZE; Idx++) {
     UINTN                          CandIdx = mUi.Ime.PageStart + Idx;
-    CHAR8                          Label[48];
+    CHAR8                          Label[64];
     INT32                          Lw;
     INT32                          Cw;
-    BOOLEAN                        IsFirst;
+    BOOLEAN                        IsSel;
     BOOLEAN                        Hover;
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Bg;
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Bdr;
@@ -4225,21 +4363,27 @@ RenderImePopup (
     AsciiSPrint (Label, sizeof (Label), "%u.%a", (UINT32)(Idx + 1), mUi.Ime.Cands[CandIdx]);
     Lw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, Label, AsciiStrLen (Label));
     Cw = Lw + 16;
-    if (CandX + Cw > PopX + PopW - 10) {
+    if ((Idx > 0) && (CandX + Cw > PopX + PopW - 10)) {
       break;
     }
 
-    IsFirst = (Idx == 0);
-    Hover   = IsHoveredRect (CandX, Row2Y, Cw, 24, HIT_IME_CANDIDATE, NULL);
-    Bg      = Hover ? Theme->PrimaryHover : (IsFirst ? Theme->BgHover : Theme->BgCanvas);
-    Bdr     = (Hover || IsFirst) ? Theme->Primary : Theme->Border;
-    Fg      = Hover ? Theme->PrimaryText : (IsFirst ? Theme->Primary : Theme->TextPrimary);
+    IsSel = (Idx == mUi.Ime.SelectedInPage);
+    Hover = IsHoveredRect (CandX, Row2Y, Cw, 24, HIT_IME_CANDIDATE, NULL);
+    Bg    = Hover ? Theme->PrimaryHover : (IsSel ? Theme->BgHover : Theme->BgCanvas);
+    Bdr   = (Hover || IsSel) ? Theme->Primary : Theme->Border;
+    Fg    = Hover ? Theme->PrimaryText : (IsSel ? Theme->Primary : Theme->TextPrimary);
 
     UiFillRoundedRectAA (Canvas, CandX, Row2Y, Cw, 24, 6, Bg);
     UiDrawRoundedBorderAA (Canvas, CandX, Row2Y, Cw, 24, 6, Bdr);
-    UiDrawText (Canvas, &mUi.FontPack, IsFirst ? UI_FONT_BOLD : UI_FONT_REGULAR, CandX + 8, Row2Y + 4, Label, Cw - 10, Fg);
+    UiDrawText (Canvas, &mUi.FontPack, IsSel ? UI_FONT_BOLD : UI_FONT_REGULAR, CandX + 8, Row2Y + 4, Label, Cw - 10, Fg);
     RegisterHitRectParam (CandX, Row2Y, Cw, 24, HIT_IME_CANDIDATE, NULL, (INT32)CandIdx);
     CandX += Cw + 6;
+    VisCount++;
+  }
+
+  mUi.Ime.VisibleOnPage = (VisCount > 0) ? VisCount : 1;
+  if (mUi.Ime.SelectedInPage >= mUi.Ime.VisibleOnPage) {
+    mUi.Ime.SelectedInPage = mUi.Ime.VisibleOnPage - 1;
   }
 }
 
@@ -4305,7 +4449,12 @@ RenderSlashPopup (
   UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BgMain);
   UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BorderStrong);
 
-  AsciiSPrint (HdrText, sizeof (HdrText), "指令列表 (%u 项) · ↑↓选择 · Enter/点击执行 · Tab补全 · Esc关闭", (UINT32)Count);
+  AsciiSPrint (
+    HdrText,
+    sizeof (HdrText),
+    AgentStr (STRING_TOKEN (STR_SLASH_HDR_FMT)),
+    (UINT32)Count
+    );
   UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 12, PopY + 5, HdrText, PopW - 84, Theme->TextMuted);
 
   if (Count > UI_SLASH_VISIBLE_ROWS) {
@@ -4379,39 +4528,122 @@ RenderStatusBar (
   IN     CONST UI_THEME  *Theme
   )
 {
-  INT32  BarY = (INT32)mUi.Height - UI_STATUS_H;
-  CHAR8  LeftBuf[192];
-  CHAR8  RightBuf[96];
-  INT32  RightW;
+  INT32        BarY = (INT32)mUi.Height - UI_STATUS_H;
+  CHAR8        Buf[96];
+  INT32        CurX = 26;
+  INT32        Tw;
+  INT32        RightX;
+  CONST CHAR8  *RightHint;
+  INT32        RightW;
+  CONST CHAR8  *Sep = " | ";
+  INT32        SepW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, Sep, 3);
 
   UiFillRect (Canvas, 0, BarY, (INT32)mUi.Width, UI_STATUS_H, Theme->BgSidebar);
   UiFillRect (Canvas, 0, BarY, (INT32)mUi.Width, 1, Theme->Border);
 
   UiFillCircleAA (Canvas, 16, BarY + 13, 4, mUi.IsBusy ? Theme->AccentAmber : Theme->AccentGreen);
-  AsciiSPrint (
-    LeftBuf,
-    sizeof (LeftBuf),
-    "%a | GOP %ux%u | %a | ",
-    mUi.IsBusy ? "处理中" : "就绪",
-    mUi.Width,
-    mUi.Height,
-    mUi.HasMouse ? "鼠标已就绪" : "仅键盘模式"
-    );
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, 26, BarY + 5, LeftBuf, (INT32)mUi.Width - 420, Theme->TextMuted);
-  {
-    CONST CHAR8  *ImeLbl = mUi.Ime.Enabled ? "拼音:中文" : "输入:EN";
-    INT32        PrefixW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, LeftBuf, AsciiStrLen (LeftBuf));
-    INT32        ImeX    = 26 + PrefixW;
-    INT32        ImeW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ImeLbl, AsciiStrLen (ImeLbl));
-    BOOLEAN      Hover   = IsHoveredRect (ImeX - 4, BarY + 2, ImeW + 8, UI_STATUS_H - 4, HIT_IME_TOGGLE, NULL);
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, ImeX, BarY + 5, ImeLbl, ImeW + 8, Hover ? Theme->Primary : Theme->TextMuted);
-    RegisterHitRect (ImeX - 4, BarY + 2, ImeW + 8, UI_STATUS_H - 4, HIT_IME_TOGGLE, NULL);
+  // Ready / Busy
+  {
+    CONST CHAR8  *StLbl = mUi.IsBusy ? AgentStr (STRING_TOKEN (STR_STATUS_BUSY)) : AgentStr (STRING_TOKEN (STR_STATUS_READY));
+    Tw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, StLbl, AsciiStrLen (StLbl));
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, StLbl, Tw + 4, Theme->TextMuted);
+    CurX += Tw;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, Sep, SepW + 2, Theme->TextMuted);
+    CurX += SepW;
   }
 
-  AsciiSPrint (RightBuf, sizeof (RightBuf), "Tab 切换 · F2 拼音 · PgUp/PgDn 滚屏 · ESC 取消");
-  RightW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, RightBuf, AsciiStrLen (RightBuf));
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, (INT32)mUi.Width - RightW - 14, BarY + 5, RightBuf, RightW + 8, Theme->TextMuted);
+  // Clickable GOP Resolution / Scale pill (e.g. "1280x800 * 100%")
+  if (mUi.UseGop) {
+    UINT32   DispW   = (mUi.PhysWidth > 0) ? mUi.PhysWidth : mUi.Width;
+    UINT32   DispH   = (mUi.PhysHeight > 0) ? mUi.PhysHeight : mUi.Height;
+    UINT32   Pct     = (mUi.EffectiveScalePct > 0) ? mUi.EffectiveScalePct : 100U;
+    INT32    PillX   = CurX - 4;
+    INT32    PillW;
+    BOOLEAN  Hover;
+    BOOLEAN  Active;
+
+    AsciiSPrint (Buf, sizeof (Buf), "%ux%u \xC2\xB7 %u%%", DispW, DispH, Pct);
+    Tw     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, Buf, AsciiStrLen (Buf));
+    PillW  = Tw + 22;
+    Active = mUi.DisplayPopupOpen || IsKbFocusTarget (HIT_DISPLAY_PICKER, 0, NULL);
+    Hover  = IsHoveredRect (PillX, BarY + 2, PillW, UI_STATUS_H - 4, HIT_DISPLAY_PICKER, NULL);
+
+    if (Hover || Active) {
+      UiFillRoundedRectAA (Canvas, PillX, BarY + 2, PillW, UI_STATUS_H - 4, 5, Theme->BgHover);
+    }
+
+    UiDrawText (
+      Canvas,
+      &mUi.FontPack,
+      UI_FONT_REGULAR,
+      PillX + 6,
+      BarY + 5,
+      Buf,
+      Tw + 2,
+      (Hover || Active) ? Theme->Primary : Theme->TextSecondary
+      );
+    DrawChevron (
+      Canvas,
+      PillX + PillW - 9,
+      BarY + (UI_STATUS_H / 2),
+      mUi.DisplayPopupOpen ? CHEVRON_DOWN : CHEVRON_UP,
+      (Hover || Active) ? Theme->Primary : Theme->TextMuted
+      );
+    RegisterHitRect (PillX, BarY + 2, PillW, UI_STATUS_H - 4, HIT_DISPLAY_PICKER, NULL);
+    mUi.DispBtnX = PillX;
+    mUi.DispBtnW = PillW;
+
+    CurX = PillX + PillW;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, Sep, SepW + 2, Theme->TextMuted);
+    CurX += SepW;
+  }
+
+  // Mouse / Keyboard indicator
+  {
+    CONST CHAR8  *PtrLbl = mUi.HasMouse
+                           ? AgentStr (STRING_TOKEN (STR_STATUS_MOUSE))
+                           : AgentStr (STRING_TOKEN (STR_STATUS_KB_ONLY));
+    Tw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, PtrLbl, AsciiStrLen (PtrLbl));
+    if (CurX + Tw + 90 < (INT32)mUi.Width) {
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, PtrLbl, Tw + 4, Theme->TextMuted);
+      CurX += Tw;
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, Sep, SepW + 2, Theme->TextMuted);
+      CurX += SepW;
+    }
+  }
+
+  // Clickable IME toggle
+  {
+    CONST CHAR8  *ImeLbl = mUi.Ime.Enabled
+                           ? AgentStr (STRING_TOKEN (STR_STATUS_IME_ZH))
+                           : AgentStr (STRING_TOKEN (STR_STATUS_IME_EN));
+    INT32        ImeW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ImeLbl, AsciiStrLen (ImeLbl));
+    BOOLEAN      Hover   = IsHoveredRect (CurX - 4, BarY + 2, ImeW + 8, UI_STATUS_H - 4, HIT_IME_TOGGLE, NULL);
+
+    if (Hover) {
+      UiFillRoundedRectAA (Canvas, CurX - 4, BarY + 2, ImeW + 8, UI_STATUS_H - 4, 5, Theme->BgHover);
+    }
+
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, ImeLbl, ImeW + 4, Hover ? Theme->Primary : Theme->TextMuted);
+    RegisterHitRect (CurX - 4, BarY + 2, ImeW + 8, UI_STATUS_H - 4, HIT_IME_TOGGLE, NULL);
+    CurX += ImeW + 6;
+  }
+
+  // Right-side shortcut hint (only draw if it fits without overlapping left items)
+  RightHint = AgentStr (STRING_TOKEN (STR_STATUS_HINT_FULL));
+  RightW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, RightHint, AsciiStrLen (RightHint));
+  RightX = (INT32)mUi.Width - RightW - 14;
+  if (CurX + 16 < RightX) {
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, RightX, BarY + 5, RightHint, RightW + 8, Theme->TextMuted);
+  } else {
+    CONST CHAR8  *ShortHint = AgentStr (STRING_TOKEN (STR_STATUS_HINT_SHORT));
+    RightW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ShortHint, AsciiStrLen (ShortHint));
+    RightX = (INT32)mUi.Width - RightW - 14;
+    if (CurX + 14 < RightX) {
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, RightX, BarY + 5, ShortHint, RightW + 8, Theme->TextMuted);
+    }
+  }
 }
 
 STATIC
@@ -4482,6 +4714,27 @@ BlitScaledToPhysFb (
       }
 
       CopyMem (DstRow1, DstRow0, (UINTN)mUi.PhysWidth * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+    }
+
+    return;
+  }
+
+  if (mUi.ScaleMode == 3) {
+    for (Y = 0; Y < mUi.Height; Y++) {
+      CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *SrcRow  = mUi.Fb + (UINTN)Y * mUi.Width;
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL        *DstRow0 = mUi.PhysFb + ((UINTN)Y * 3U) * mUi.PhysWidth;
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL        *DstRow1 = DstRow0 + mUi.PhysWidth;
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL        *DstRow2 = DstRow1 + mUi.PhysWidth;
+
+      for (X = 0; X < mUi.Width; X++) {
+        EFI_GRAPHICS_OUTPUT_BLT_PIXEL  P = SrcRow[X];
+        DstRow0[X * 3U]      = P;
+        DstRow0[X * 3U + 1U] = P;
+        DstRow0[X * 3U + 2U] = P;
+      }
+
+      CopyMem (DstRow1, DstRow0, (UINTN)mUi.PhysWidth * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+      CopyMem (DstRow2, DstRow0, (UINTN)mUi.PhysWidth * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
     }
 
     return;
@@ -4961,6 +5214,77 @@ SelectAndApplyGopMode (
 }
 
 STATIC
+UINT32
+ComputeAutoScalePct (
+  IN UINT32  PhysW,
+  IN UINT32  PhysH
+  )
+{
+  if (mUi.EdidValid && (mUi.EdidPhysWcm >= 15U) && (mUi.EdidPhysWcm <= 180U)) {
+    UINT32  Dpi = (UINT32)DivU64x32 (MultU64x32 ((UINT64)PhysW, 254U), mUi.EdidPhysWcm * 100U);
+    if (Dpi >= 230U) {
+      return 250U;
+    }
+
+    if (Dpi >= 175U) {
+      return 200U;
+    }
+
+    if (Dpi >= 135U) {
+      return 150U;
+    }
+
+    if (Dpi >= 115U) {
+      return 125U;
+    }
+
+    return 100U;
+  }
+
+  if ((PhysW >= 3600U) || (PhysH >= 2000U)) {
+    return 250U;
+  }
+
+  if ((PhysW >= 2560U) || (PhysH >= 1500U)) {
+    return 200U;
+  }
+
+  if ((PhysW >= 2048U) || (PhysH >= 1300U)) {
+    return 150U;
+  }
+
+  if ((PhysW >= 1920U) && (PhysH >= 1080U)) {
+    return 125U;
+  }
+
+  return 100U;
+}
+
+STATIC
+UINT32
+ComputeMaxScalePct (
+  IN UINT32  PhysW,
+  IN UINT32  PhysH
+  )
+{
+  UINT32  MinVirtW = (PhysW >= 800U) ? 800U : PhysW;
+  UINT32  MinVirtH = (PhysH >= 520U) ? 520U : PhysH;
+  UINT32  MaxW     = (MinVirtW > 0U) ? ((PhysW * 100U) / MinVirtW) : 100U;
+  UINT32  MaxH     = (MinVirtH > 0U) ? ((PhysH * 100U) / MinVirtH) : 100U;
+  UINT32  MaxS     = (MaxW < MaxH) ? MaxW : MaxH;
+
+  if (MaxS > 300U) {
+    MaxS = 300U;
+  }
+
+  if (MaxS < 100U) {
+    MaxS = 100U;
+  }
+
+  return MaxS;
+}
+
+STATIC
 BOOLEAN
 ConfigureVirtualCanvas (
   VOID
@@ -4968,8 +5292,12 @@ ConfigureVirtualCanvas (
 {
   UINT32  PhysW = mUi.PhysWidth;
   UINT32  PhysH = mUi.PhysHeight;
+  UINT32  OldW  = mUi.Width;
+  UINT32  OldH  = mUi.Height;
   UINT32  GopAr1000;
   UINT32  ArDiff;
+  UINT32  AutoScale;
+  UINT32  MaxScale;
   UINT32  ScalePct;
   UINT32  VirtW;
   UINT32  VirtH;
@@ -4986,16 +5314,30 @@ ConfigureVirtualCanvas (
 
   GopAr1000 = (UINT32)DivU64x32 (MultU64x32 ((UINT64)PhysW, 1000U) + (UINT64)(PhysH / 2U), PhysH);
   ArDiff    = AbsDiffU32 (mUi.PanelAspect1000, GopAr1000);
+  AutoScale = ComputeAutoScalePct (PhysW, PhysH);
+  MaxScale  = ComputeMaxScalePct (PhysW, PhysH);
+  if (AutoScale > MaxScale) {
+    AutoScale = MaxScale;
+  }
 
-  if ((mUi.ScaleOverridePct >= 100U) && (mUi.ScaleOverridePct <= 250U)) {
+  mUi.AutoScalePct = AutoScale;
+
+  if ((mUi.ScaleOverridePct >= 100U) && (mUi.ScaleOverridePct <= 300U)) {
     ScalePct = mUi.ScaleOverridePct;
-  } else if ((PhysW >= 2560U) || (PhysH >= 1500U)) {
-    ScalePct = 200U;
-  } else if ((PhysW > 2048U) || (PhysH > 1300U)) {
-    ScalePct = 150U;
   } else {
+    ScalePct = AutoScale;
+  }
+
+  // Clamp scale before computing logical size so aspect ratio is preserved cleanly
+  if (ScalePct > MaxScale) {
+    ScalePct = MaxScale;
+  }
+
+  if (ScalePct < 100U) {
     ScalePct = 100U;
   }
+
+  mUi.EffectiveScalePct = ScalePct;
 
   VirtW = (PhysW * 100U + ScalePct / 2U) / ScalePct;
   VirtH = (PhysH * 100U + ScalePct / 2U) / ScalePct;
@@ -5009,7 +5351,7 @@ ConfigureVirtualCanvas (
   }
 
   MinVirtW = (PhysW >= 800U) ? 800U : PhysW;
-  MinVirtH = (PhysH >= 600U) ? 600U : PhysH;
+  MinVirtH = (PhysH >= 520U) ? 520U : PhysH;
   if (VirtW < MinVirtW) {
     VirtW = MinVirtW;
   } else if (VirtW > 2560U) {
@@ -5026,6 +5368,8 @@ ConfigureVirtualCanvas (
     ScaleMode = 0;
   } else if ((PhysW == VirtW * 2U) && (PhysH == VirtH * 2U)) {
     ScaleMode = 1;
+  } else if ((PhysW == VirtW * 3U) && (PhysH == VirtH * 3U)) {
+    ScaleMode = 3;
   } else {
     ScaleMode = 2;
   }
@@ -5092,14 +5436,21 @@ ConfigureVirtualCanvas (
     if ((mUi.MouseX <= 0) && (mUi.MouseY <= 0)) {
       mUi.MouseX = (INT32)(VirtW / 2U);
       mUi.MouseY = (INT32)(VirtH / 2U);
-    } else {
-      if (mUi.MouseX >= (INT32)VirtW) {
-        mUi.MouseX = (INT32)VirtW - 1;
-      }
+    } else if ((OldW > 0U) && (OldH > 0U) && ((OldW != VirtW) || (OldH != VirtH))) {
+      mUi.MouseX = (INT32)DivU64x32 (MultU64x32 ((UINT64)mUi.MouseX, VirtW), OldW);
+      mUi.MouseY = (INT32)DivU64x32 (MultU64x32 ((UINT64)mUi.MouseY, VirtH), OldH);
+    }
 
-      if (mUi.MouseY >= (INT32)VirtH) {
-        mUi.MouseY = (INT32)VirtH - 1;
-      }
+    if (mUi.MouseX < 0) {
+      mUi.MouseX = 0;
+    } else if (mUi.MouseX >= (INT32)VirtW) {
+      mUi.MouseX = (INT32)VirtW - 1;
+    }
+
+    if (mUi.MouseY < 0) {
+      mUi.MouseY = 0;
+    } else if (mUi.MouseY >= (INT32)VirtH) {
+      mUi.MouseY = (INT32)VirtH - 1;
     }
   }
 
@@ -5318,7 +5669,7 @@ RenderModelPopup (
     UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BgMain);
     UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BorderStrong);
 
-    // Row 0: 模型
+    // Row 0: Model
     CurY      = PopY + 8;
     Row0Hover = IsHoveredRect (PopX + 6, CurY, PopW - 12, RowH, HIT_MODEL_MENU_MODELS, NULL);
     Row1Hover = IsHoveredRect (PopX + 6, CurY + RowH, PopW - 12, RowH, HIT_MODEL_MENU_REASONING, NULL);
@@ -5332,19 +5683,19 @@ RenderModelPopup (
       ModelValW = PopW - 104;
     }
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 16, CurY + 11, "模型", 64, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 16, CurY + 11, AgentStr (STRING_TOKEN (STR_POP_MODEL)), 64, Theme->TextPrimary);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + PopW - 28 - ModelValW, CurY + 11, mUi.Config.Model, ModelValW + 2, Theme->TextMuted);
     DrawChevron (Canvas, PopX + PopW - 18, CurY + RowH / 2, CHEVRON_RIGHT, Theme->TextMuted);
     RegisterHitRect (PopX + 6, CurY, PopW - 12, RowH, HIT_MODEL_MENU_MODELS, NULL);
 
-    // Row 1: 推理等级
+    // Row 1: Reasoning effort
     CurY += RowH;
     if (Row1Hover || (!Row0Hover && (mUi.ModelPopupSel == 1))) {
       UiFillRoundedRectAA (Canvas, PopX + 6, CurY, PopW - 12, RowH, 8, Theme->BgHover);
     }
 
     ReasonValW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ReasonLbl, AsciiStrLen (ReasonLbl));
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 16, CurY + 11, "推理等级", 88, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 16, CurY + 11, AgentStr (STRING_TOKEN (STR_POP_REASONING)), 88, Theme->TextPrimary);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + PopW - 28 - ReasonValW, CurY + 11, ReasonLbl, ReasonValW + 4, Theme->TextMuted);
     DrawChevron (Canvas, PopX + PopW - 18, CurY + RowH / 2, CHEVRON_RIGHT, Theme->TextMuted);
     RegisterHitRect (PopX + 6, CurY, PopW - 12, RowH, HIT_MODEL_MENU_REASONING, NULL);
@@ -5387,7 +5738,7 @@ RenderModelPopup (
     }
 
     DrawChevron (Canvas, PopX + 18, PopY + HdrH / 2, CHEVRON_LEFT, BackHover ? Theme->TextPrimary : Theme->TextMuted);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 28, PopY + 8, "推理等级", PopW - 44, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 28, PopY + 8, AgentStr (STRING_TOKEN (STR_POP_REASONING)), PopW - 44, Theme->TextPrimary);
     RegisterHitRectParam (PopX + 6, PopY + 4, PopW - 12, HdrH - 6, HIT_MODEL_BACK, NULL, 1);
     UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
 
@@ -5482,26 +5833,31 @@ RenderModelPopup (
     UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BgMain);
     UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BorderStrong);
 
-    // Header bar with "< 返回" button
-    UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
-    BackHover = IsHoveredRect (PopX + 6, PopY + 6, 56, 22, HIT_MODEL_BACK, NULL);
-    if (BackHover) {
-      UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 6, 56, 22, 6, Theme->BgHover);
+    // Header bar with "< Back" button
+    {
+      CONST CHAR8  *BackLbl = AgentStr (STRING_TOKEN (STR_BTN_BACK));
+      INT32        BackTxtW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, BackLbl, AsciiStrLen (BackLbl));
+      INT32        BackBtnW = BackTxtW + 24;
+      UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
+      BackHover = IsHoveredRect (PopX + 6, PopY + 6, BackBtnW, 22, HIT_MODEL_BACK, NULL);
+      if (BackHover) {
+        UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 6, BackBtnW, 22, 6, Theme->BgHover);
+      }
+
+      DrawChevron (Canvas, PopX + 16, PopY + 17, CHEVRON_LEFT, BackHover ? Theme->TextPrimary : Theme->TextMuted);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 24, PopY + 9, BackLbl, BackTxtW + 2, BackHover ? Theme->TextPrimary : Theme->TextSecondary);
+      RegisterHitRectParam (PopX + 6, PopY + 6, BackBtnW, 22, HIT_MODEL_BACK, NULL, 0);
+
+      AsciiSPrint (
+        TitleBuf,
+        sizeof (TitleBuf),
+        AgentStr (STRING_TOKEN (STR_POP_MODELS_HDR_FMT)),
+        (UINT32)(mUi.ModelPopupPage + 1),
+        (UINT32)PageCnt,
+        (UINT32)Total
+        );
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + BackBtnW + 12, PopY + 9, TitleBuf, PopW - BackBtnW - 92, Theme->TextPrimary);
     }
-
-    DrawChevron (Canvas, PopX + 16, PopY + 17, CHEVRON_LEFT, BackHover ? Theme->TextPrimary : Theme->TextMuted);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 24, PopY + 9, "返回", 34, BackHover ? Theme->TextPrimary : Theme->TextSecondary);
-    RegisterHitRectParam (PopX + 6, PopY + 6, 56, 22, HIT_MODEL_BACK, NULL, 0);
-
-    AsciiSPrint (
-      TitleBuf,
-      sizeof (TitleBuf),
-      "选择模型 (%u/%u 页 · %u 个)",
-      (UINT32)(mUi.ModelPopupPage + 1),
-      (UINT32)PageCnt,
-      (UINT32)Total
-      );
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 68, PopY + 9, TitleBuf, PopW - 150, Theme->TextPrimary);
 
     NextX = PopX + PopW - 34;
     PrevX = NextX - 30;
@@ -5573,7 +5929,7 @@ RenderModelPopup (
       }
 
       AsciiSPrint (Left, sizeof (Left), "%u. %a", (UINT32)(Idx + 1), P->Model);
-      AsciiSPrint (Tag, sizeof (Tag), "%a · %a", P->Provider, (AgentAsciiStrniCmp (P->ApiUrl, "http://", 7) == 0) ? "HTTP" : "HTTPS");
+      AsciiSPrint (Tag, sizeof (Tag), "%a \xC2\xB7 %a", P->Provider, (AgentAsciiStrniCmp (P->ApiUrl, "http://", 7) == 0) ? "HTTP" : "HTTPS");
       TagW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, Tag, AsciiStrLen (Tag));
 
       UiDrawText (Canvas, &mUi.FontPack, IsCur ? UI_FONT_BOLD : UI_FONT_REGULAR, PopX + 14, CurY + 5, Left, PopW - TagW - 58, Theme->TextPrimary);
@@ -5588,6 +5944,394 @@ RenderModelPopup (
   }
 }
 
+#define UI_DISP_MODE_PAGE_SIZE  8
+
+STATIC CONST UINT32  mDisplayScalePresets[] = { 100U, 125U, 150U, 175U, 200U, 250U, 300U };
+
+typedef struct {
+  INT32   ModeIdx; // -1 = Auto
+  UINT32  W;
+  UINT32  H;
+} UI_DISP_MODE_ENTRY;
+
+STATIC
+UINTN
+CollectDisplayScaleItems (
+  OUT UINT32  *OutPcts,
+  IN  UINTN   MaxItems
+  )
+{
+  UINT32  PhysW = (mUi.PhysWidth > 0U) ? mUi.PhysWidth : mUi.Width;
+  UINT32  PhysH = (mUi.PhysHeight > 0U) ? mUi.PhysHeight : mUi.Height;
+  UINT32  MaxS  = ComputeMaxScalePct (PhysW, PhysH);
+  UINTN   Count = 0;
+  UINTN   Idx;
+
+  if (MaxItems == 0) {
+    return 0;
+  }
+
+  // Entry 0 is always Auto (0)
+  OutPcts[Count++] = 0U;
+  for (Idx = 0; (Idx < (sizeof (mDisplayScalePresets) / sizeof (mDisplayScalePresets[0]))) && (Count < MaxItems); Idx++) {
+    if (mDisplayScalePresets[Idx] <= MaxS) {
+      OutPcts[Count++] = mDisplayScalePresets[Idx];
+    }
+  }
+
+  return Count;
+}
+
+STATIC
+UINTN
+CollectValidDisplayModes (
+  OUT UI_DISP_MODE_ENTRY  *OutModes,
+  IN  UINTN               MaxModes
+  )
+{
+  UINTN                                 Count = 0;
+  UINT32                                ModeIdx;
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION  *Info;
+  UINTN                                 InfoSize;
+
+  if ((OutModes == NULL) || (MaxModes == 0)) {
+    return 0;
+  }
+
+  // Entry 0 is always Auto (-1)
+  OutModes[Count].ModeIdx = -1;
+  OutModes[Count].W       = 0;
+  OutModes[Count].H       = 0;
+  Count++;
+
+  if ((mUi.Gop == NULL) || (mUi.Gop->Mode == NULL)) {
+    return Count;
+  }
+
+  for (ModeIdx = 0; (ModeIdx < mUi.Gop->Mode->MaxMode) && (Count < MaxModes); ModeIdx++) {
+    Info     = NULL;
+    InfoSize = 0;
+    if (!EFI_ERROR (mUi.Gop->QueryMode (mUi.Gop, ModeIdx, &InfoSize, &Info)) && (Info != NULL)) {
+      if ((Info->HorizontalResolution >= 640U) && (Info->VerticalResolution >= 480U)) {
+        OutModes[Count].ModeIdx = (INT32)ModeIdx;
+        OutModes[Count].W       = Info->HorizontalResolution;
+        OutModes[Count].H       = Info->VerticalResolution;
+        Count++;
+      }
+
+      FreePool (Info);
+    }
+  }
+
+  return Count;
+}
+
+STATIC
+VOID
+RenderDisplayPopup (
+  IN OUT UI_CANVAS       *Canvas,
+  IN     CONST UI_THEME  *Theme
+  )
+{
+  INT32  BarY = (INT32)mUi.Height - UI_STATUS_H;
+  INT32  PopX;
+  INT32  PopY;
+  INT32  PopW;
+  INT32  PopH;
+  INT32  CurY;
+
+  if (!mUi.DisplayPopupOpen || !mUi.UseGop) {
+    return;
+  }
+
+  if (mUi.DisplayPopupView == DISPLAY_POPUP_ROOT) {
+    UINT32   ScaleItems[10];
+    UINTN    ScaleCnt   = CollectDisplayScaleItems (ScaleItems, 10);
+    BOOLEAN  ShowModes  = (mUi.Gop != NULL) && (mUi.Gop->Mode != NULL) && (mUi.Gop->Mode->MaxMode > 1U);
+    UINTN    TotalRows  = ScaleCnt + (ShowModes ? 1U : 0U);
+    INT32    HdrH       = 30;
+    INT32    RowH       = 30;
+    UINT32   PhysW      = (mUi.PhysWidth > 0U) ? mUi.PhysWidth : mUi.Width;
+    UINT32   PhysH      = (mUi.PhysHeight > 0U) ? mUi.PhysHeight : mUi.Height;
+    UINTN    Idx;
+    CHAR8    HdrBuf[64];
+    BOOLEAN  AnyHover   = FALSE;
+
+    if (mUi.DisplayPopupSel >= TotalRows) {
+      mUi.DisplayPopupSel = 0;
+    }
+
+    PopW = 248;
+    if (PopW > (INT32)mUi.Width - 24) {
+      PopW = (INT32)mUi.Width - 24;
+    }
+
+    PopH = HdrH + (INT32)ScaleCnt * RowH + (ShowModes ? (RowH + 9) : 0) + 10;
+    PopX = (mUi.DispBtnX > 0) ? mUi.DispBtnX : 12;
+    if (PopX + PopW > (INT32)mUi.Width - 12) {
+      PopX = (INT32)mUi.Width - PopW - 12;
+    }
+
+    if (PopX < 10) {
+      PopX = 10;
+    }
+
+    PopY = BarY - PopH - 6;
+    if (PopY < UI_HEADER_H + 6) {
+      PopY = UI_HEADER_H + 6;
+    }
+
+    UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BgMain);
+    UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BorderStrong);
+
+    AsciiSPrint (
+      HdrBuf,
+      sizeof (HdrBuf),
+      AgentStr (STRING_TOKEN (STR_DISP_HDR_FMT)),
+      PhysW,
+      PhysH,
+      mUi.Width,
+      mUi.Height
+      );
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 14, PopY + 7, HdrBuf, PopW - 28, Theme->TextMuted);
+    UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
+
+    for (Idx = 0; Idx < ScaleCnt; Idx++) {
+      if (IsHoveredRect (PopX + 6, PopY + HdrH + 5 + (INT32)Idx * RowH, PopW - 12, RowH - 2, HIT_DISPLAY_SCALE_ITEM, NULL)) {
+        AnyHover = TRUE;
+        break;
+      }
+    }
+
+    if (ShowModes && IsHoveredRect (PopX + 6, PopY + HdrH + 5 + (INT32)ScaleCnt * RowH + 9, PopW - 12, RowH - 2, HIT_DISPLAY_MENU_MODES, NULL)) {
+      AnyHover = TRUE;
+    }
+
+    CurY = PopY + HdrH + 5;
+    for (Idx = 0; Idx < ScaleCnt; Idx++) {
+      UINT32   PctVal   = ScaleItems[Idx];
+      UINT32   EffPct   = (PctVal == 0U) ? mUi.AutoScalePct : PctVal;
+      UINT32   PrevW    = (PhysW * 100U + EffPct / 2U) / EffPct;
+      UINT32   PrevH    = (PhysH * 100U + EffPct / 2U) / EffPct;
+      BOOLEAN  IsCur    = (PctVal == 0U) ? (mUi.ScaleOverridePct == 0U) : (mUi.ScaleOverridePct == PctVal);
+      BOOLEAN  Hover    = IsHoveredRect (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_SCALE_ITEM, NULL);
+      BOOLEAN  Highlt   = Hover || (!AnyHover && (mUi.DisplayPopupSel == Idx));
+      CHAR8    Lbl[40];
+      CHAR8    Res[32];
+      INT32    ResW;
+
+      if (Highlt) {
+        UiFillRoundedRectAA (Canvas, PopX + 6, CurY, PopW - 12, RowH - 2, 7, Theme->BgHover);
+      }
+
+      if (PctVal == 0U) {
+        AsciiSPrint (Lbl, sizeof (Lbl), AgentStr (STRING_TOKEN (STR_DISP_SCALE_AUTO_FMT)), mUi.AutoScalePct);
+      } else {
+        AsciiSPrint (Lbl, sizeof (Lbl), "%u%%", PctVal);
+      }
+
+      AsciiSPrint (Res, sizeof (Res), "%ux%u", PrevW, PrevH);
+      ResW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, Res, AsciiStrLen (Res));
+
+      UiDrawText (Canvas, &mUi.FontPack, IsCur ? UI_FONT_BOLD : UI_FONT_REGULAR, PopX + 14, CurY + 6, Lbl, PopW - ResW - 48, Theme->TextPrimary);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, PopX + PopW - 30 - ResW, CurY + 6, Res, ResW + 2, Theme->TextMuted);
+      if (IsCur) {
+        DrawCheckmark (Canvas, PopX + PopW - 18, CurY + (RowH - 2) / 2, Theme->TextPrimary);
+      }
+
+      RegisterHitRectParam (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_SCALE_ITEM, NULL, (INT32)PctVal);
+      CurY += RowH;
+    }
+
+    if (ShowModes) {
+      BOOLEAN  Hover;
+      BOOLEAN  Highlt;
+      CHAR8    ModeVal[32];
+      INT32    ModeValW;
+
+      CurY += 4;
+      UiFillRect (Canvas, PopX + 10, CurY, PopW - 20, 1, Theme->Border);
+      CurY += 5;
+
+      Hover  = IsHoveredRect (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_MENU_MODES, NULL);
+      Highlt = Hover || (!AnyHover && (mUi.DisplayPopupSel == ScaleCnt));
+      if (Highlt) {
+        UiFillRoundedRectAA (Canvas, PopX + 6, CurY, PopW - 12, RowH - 2, 7, Theme->BgHover);
+      }
+
+      AsciiSPrint (ModeVal, sizeof (ModeVal), "%ux%u", PhysW, PhysH);
+      ModeValW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, ModeVal, AsciiStrLen (ModeVal));
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 14, CurY + 6, AgentStr (STRING_TOKEN (STR_DISP_RESOLUTION)), 88, Theme->TextPrimary);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, PopX + PopW - 26 - ModeValW, CurY + 6, ModeVal, ModeValW + 2, Theme->TextMuted);
+      DrawChevron (Canvas, PopX + PopW - 16, CurY + (RowH - 2) / 2, CHEVRON_RIGHT, Theme->TextMuted);
+      RegisterHitRect (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_MENU_MODES, NULL);
+    }
+
+    return;
+  }
+
+  // DISPLAY_POPUP_MODES (paginated GOP resolution picker)
+  {
+    UI_DISP_MODE_ENTRY  Modes[48];
+    UINTN               Total    = CollectValidDisplayModes (Modes, 48);
+    UINTN               PageCnt  = (Total + UI_DISP_MODE_PAGE_SIZE - 1U) / UI_DISP_MODE_PAGE_SIZE;
+    UINTN               StartIdx;
+    UINTN               EndIdx;
+    UINTN               RowsOnPage;
+    UINTN               Idx;
+    INT32               HdrH     = 34;
+    INT32               RowH     = 28;
+    INT32               PrevX;
+    INT32               NextX;
+    BOOLEAN             BackHover;
+    BOOLEAN             AnyHover = FALSE;
+    CONST CHAR8         *BackLbl = AgentStr (STRING_TOKEN (STR_BTN_BACK));
+    INT32               BackTxtW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, BackLbl, AsciiStrLen (BackLbl));
+    INT32               BackBtnW = BackTxtW + 24;
+    CHAR8               TitleBuf[64];
+
+    if (PageCnt == 0) {
+      PageCnt = 1;
+    }
+
+    if (mUi.DisplayPopupPage >= PageCnt) {
+      mUi.DisplayPopupPage = PageCnt - 1U;
+    }
+
+    StartIdx   = mUi.DisplayPopupPage * UI_DISP_MODE_PAGE_SIZE;
+    EndIdx     = StartIdx + UI_DISP_MODE_PAGE_SIZE;
+    if (EndIdx > Total) {
+      EndIdx = Total;
+    }
+
+    RowsOnPage = EndIdx - StartIdx;
+    if (mUi.DisplayPopupSel >= RowsOnPage) {
+      mUi.DisplayPopupSel = 0;
+    }
+
+    PopW = 280;
+    if (PopW > (INT32)mUi.Width - 24) {
+      PopW = (INT32)mUi.Width - 24;
+    }
+
+    PopH = HdrH + (INT32)RowsOnPage * RowH + 10;
+    PopX = (mUi.DispBtnX > 0) ? mUi.DispBtnX : 12;
+    if (PopX + PopW > (INT32)mUi.Width - 12) {
+      PopX = (INT32)mUi.Width - PopW - 12;
+    }
+
+    if (PopX < 10) {
+      PopX = 10;
+    }
+
+    PopY = BarY - PopH - 6;
+    if (PopY < UI_HEADER_H + 6) {
+      PopY = UI_HEADER_H + 6;
+    }
+
+    UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BgMain);
+    UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 12, Theme->BorderStrong);
+
+    UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
+    BackHover = IsHoveredRect (PopX + 6, PopY + 6, BackBtnW, 22, HIT_DISPLAY_BACK, NULL);
+    if (BackHover) {
+      UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 6, BackBtnW, 22, 6, Theme->BgHover);
+    }
+
+    DrawChevron (Canvas, PopX + 16, PopY + 17, CHEVRON_LEFT, BackHover ? Theme->TextPrimary : Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 24, PopY + 9, BackLbl, BackTxtW + 2, BackHover ? Theme->TextPrimary : Theme->TextSecondary);
+    RegisterHitRect (PopX + 6, PopY + 6, BackBtnW, 22, HIT_DISPLAY_BACK, NULL);
+
+    AsciiSPrint (
+      TitleBuf,
+      sizeof (TitleBuf),
+      AgentStr (STRING_TOKEN (STR_DISP_MODES_HDR_FMT)),
+      (UINT32)(mUi.DisplayPopupPage + 1U),
+      (UINT32)PageCnt
+      );
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + BackBtnW + 10, PopY + 9, TitleBuf, PopW - BackBtnW - 84, Theme->TextPrimary);
+
+    NextX = PopX + PopW - 32;
+    PrevX = NextX - 28;
+    UiDrawButton (
+      Canvas,
+      &mUi.FontPack,
+      PrevX,
+      PopY + 6,
+      24,
+      22,
+      "<",
+      FALSE,
+      FALSE,
+      (mUi.DisplayPopupPage > 0) && IsHoveredRect (PrevX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_PREV, NULL),
+      Theme
+      );
+    if (mUi.DisplayPopupPage > 0) {
+      RegisterHitRect (PrevX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_PREV, NULL);
+    }
+
+    UiDrawButton (
+      Canvas,
+      &mUi.FontPack,
+      NextX,
+      PopY + 6,
+      24,
+      22,
+      ">",
+      FALSE,
+      FALSE,
+      (mUi.DisplayPopupPage + 1U < PageCnt) && IsHoveredRect (NextX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_NEXT, NULL),
+      Theme
+      );
+    if (mUi.DisplayPopupPage + 1U < PageCnt) {
+      RegisterHitRect (NextX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_NEXT, NULL);
+    }
+
+    CurY = PopY + HdrH + 5;
+    for (Idx = StartIdx; Idx < EndIdx; Idx++) {
+      if (IsHoveredRect (PopX + 6, CurY + (INT32)(Idx - StartIdx) * RowH, PopW - 12, RowH - 2, HIT_DISPLAY_MODE_ITEM, NULL)) {
+        AnyHover = TRUE;
+        break;
+      }
+    }
+
+    for (Idx = StartIdx; Idx < EndIdx; Idx++) {
+      BOOLEAN  IsCur  = (Modes[Idx].ModeIdx == -1)
+                        ? (mUi.ModeOverride < 0)
+                        : ((mUi.ModeOverride >= 0) && ((UINT32)Modes[Idx].ModeIdx == mUi.ActiveGopMode));
+      BOOLEAN  Hover  = IsHoveredRect (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_MODE_ITEM, NULL);
+      BOOLEAN  Highlt = Hover || (!AnyHover && (mUi.DisplayPopupSel == (Idx - StartIdx)));
+      CHAR8    Lbl[48];
+      CHAR8    Tag[24];
+
+      if (Highlt) {
+        UiFillRoundedRectAA (Canvas, PopX + 6, CurY, PopW - 12, RowH - 2, 6, Theme->BgHover);
+      }
+
+      if (Modes[Idx].ModeIdx == -1) {
+        AsciiSPrint (Lbl, sizeof (Lbl), "%a", AgentStr (STRING_TOKEN (STR_DISP_MODE_AUTO)));
+        Tag[0] = '\0';
+      } else {
+        AsciiSPrint (Lbl, sizeof (Lbl), "%ux%u", Modes[Idx].W, Modes[Idx].H);
+        AsciiSPrint (Tag, sizeof (Tag), "#%d", Modes[Idx].ModeIdx);
+      }
+
+      UiDrawText (Canvas, &mUi.FontPack, IsCur ? UI_FONT_BOLD : UI_FONT_REGULAR, PopX + 14, CurY + 5, Lbl, PopW - 76, Theme->TextPrimary);
+      if (Tag[0] != '\0') {
+        INT32  Tw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, Tag, AsciiStrLen (Tag));
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, PopX + PopW - 30 - Tw, CurY + 5, Tag, Tw + 2, Theme->TextMuted);
+      }
+
+      if (IsCur) {
+        DrawCheckmark (Canvas, PopX + PopW - 18, CurY + (RowH - 2) / 2, Theme->TextPrimary);
+      }
+
+      RegisterHitRectParam (PopX + 6, CurY, PopW - 12, RowH - 2, HIT_DISPLAY_MODE_ITEM, NULL, Modes[Idx].ModeIdx);
+      CurY += RowH;
+    }
+  }
+}
+
 VOID
 AgentUiUpdateConfig (
   IN CONST AGENT_CONFIG  *Config
@@ -5596,7 +6340,9 @@ AgentUiUpdateConfig (
   if (Config != NULL) {
     CopyMem (&mUi.Config, Config, sizeof (AGENT_CONFIG));
     mUi.Config.AutoApprove = mUi.AutoApprove;
+    AsciiSPrint (mUi.Config.Language, sizeof (mUi.Config.Language), "%a", AgentStrGetLanguage ());
     mUi.ModelPopupOpen     = FALSE;
+    mUi.DisplayPopupOpen   = FALSE;
     AgentUiRender ();
   }
 }
@@ -5860,16 +6606,14 @@ RenderBrandMenuPopup (
   IN     CONST UI_THEME  *Theme
   )
 {
-  INT32    SideW;
-  INT32    H;
-  INT32    FooterY;
-  INT32    PopX;
-  INT32    PopY;
-  INT32    PopW;
-  INT32    PopH;
-  INT32    RowH = 34;
-  BOOLEAN  HelpHover;
-  BOOLEAN  AboutHover;
+  INT32  SideW;
+  INT32  H;
+  INT32  FooterY;
+  INT32  PopX;
+  INT32  PopY;
+  INT32  PopW;
+  INT32  PopH;
+  INT32  RowH = 34;
 
   if (!mUi.BrandMenuOpen || mUi.SidebarCollapsed) {
     return;
@@ -5883,37 +6627,141 @@ RenderBrandMenuPopup (
     PopW = 184;
   }
 
-  PopH = RowH * 2 + 16;
   PopX = 8;
-  PopY = FooterY - PopH - 6;
-  if (PopY < 8) {
-    PopY = 8;
+
+  if (mUi.BrandMenuView == BRAND_MENU_LANG) {
+    UINTN        LangCnt  = AgentStrGetLanguageCount ();
+    UINTN        ActIdx   = AgentStrGetActiveLanguageIndex ();
+    UINTN        Idx;
+    INT32        HdrH     = 32;
+    INT32        CurY;
+    BOOLEAN      BackHover;
+    BOOLEAN      AnyHover = FALSE;
+    CONST CHAR8  *BackLbl = AgentStr (STRING_TOKEN (STR_BTN_BACK));
+    INT32        BackTxtW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, BackLbl, AsciiStrLen (BackLbl));
+    INT32        BackBtnW = BackTxtW + 22;
+
+    if (LangCnt == 0) {
+      LangCnt = 1;
+    }
+
+    if (mUi.BrandMenuSel >= LangCnt) {
+      mUi.BrandMenuSel = 0;
+    }
+
+    PopH = HdrH + (INT32)LangCnt * RowH + 12;
+    PopY = FooterY - PopH - 6;
+    if (PopY < 8) {
+      PopY = 8;
+    }
+
+    UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BgMain);
+    UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BorderStrong);
+
+    UiFillRect (Canvas, PopX + 1, PopY + HdrH, PopW - 2, 1, Theme->Border);
+    BackHover = IsHoveredRect (PopX + 6, PopY + 5, BackBtnW, 22, HIT_BRAND_BACK, NULL);
+    if (BackHover) {
+      UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 5, BackBtnW, 22, 6, Theme->BgHover);
+    }
+
+    DrawChevron (Canvas, PopX + 15, PopY + 16, CHEVRON_LEFT, BackHover ? Theme->TextPrimary : Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 23, PopY + 8, BackLbl, BackTxtW + 2, BackHover ? Theme->TextPrimary : Theme->TextSecondary);
+    RegisterHitRect (PopX + 6, PopY + 5, BackBtnW, 22, HIT_BRAND_BACK, NULL);
+
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + BackBtnW + 10, PopY + 8, AgentStr (STRING_TOKEN (STR_MENU_LANGUAGE)), PopW - BackBtnW - 20, Theme->TextPrimary);
+
+    for (Idx = 0; Idx < LangCnt; Idx++) {
+      if (IsHoveredRect (PopX + 6, PopY + HdrH + 6 + (INT32)Idx * RowH, PopW - 12, RowH, HIT_BRAND_LANG_ITEM, NULL)) {
+        AnyHover = TRUE;
+        break;
+      }
+    }
+
+    CurY = PopY + HdrH + 6;
+    for (Idx = 0; Idx < LangCnt; Idx++) {
+      CONST CHAR8  *Name   = AgentStrGetLanguageDisplayName (Idx);
+      CONST CHAR8  *Tag    = AgentStrGetLanguageTag (Idx);
+      BOOLEAN      IsCur   = (Idx == ActIdx);
+      BOOLEAN      Hover   = IsHoveredRect (PopX + 6, CurY, PopW - 12, RowH, HIT_BRAND_LANG_ITEM, NULL);
+      BOOLEAN      Highlt  = Hover || (!AnyHover && (mUi.BrandMenuSel == Idx));
+      INT32        TagW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_MONO, Tag, AsciiStrLen (Tag));
+
+      if (Highlt) {
+        UiFillRoundedRectAA (Canvas, PopX + 6, CurY, PopW - 12, RowH, 7, Theme->BgHover);
+      }
+
+      UiDrawText (Canvas, &mUi.FontPack, IsCur ? UI_FONT_BOLD : UI_FONT_REGULAR, PopX + 14, CurY + 9, Name, PopW - TagW - 48, Theme->TextPrimary);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, PopX + PopW - 30 - TagW, CurY + 9, Tag, TagW + 2, Theme->TextMuted);
+      if (IsCur) {
+        DrawCheckmark (Canvas, PopX + PopW - 18, CurY + RowH / 2, Theme->TextPrimary);
+      }
+
+      RegisterHitRectParam (PopX + 6, CurY, PopW - 12, RowH, HIT_BRAND_LANG_ITEM, NULL, (INT32)Idx);
+      CurY += RowH;
+    }
+
+    return;
   }
 
-  UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BgMain);
-  UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BorderStrong);
+  // BRAND_MENU_ROOT: 0 = Language, 1 = Help, 2 = About
+  {
+    BOOLEAN      LangHover;
+    BOOLEAN      HelpHover;
+    BOOLEAN      AboutHover;
+    BOOLEAN      AnyHover;
+    CONST CHAR8  *CurLangName = AgentStrGetLanguageDisplayName (AgentStrGetActiveLanguageIndex ());
+    INT32        CurLangW     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CurLangName, AsciiStrLen (CurLangName));
+    INT32        RowY;
 
-  // Item 1: 帮助
-  HelpHover  = IsHoveredRect (PopX + 6, PopY + 8, PopW - 12, RowH, HIT_BRAND_HELP, NULL);
-  AboutHover = IsHoveredRect (PopX + 6, PopY + 8 + RowH, PopW - 12, RowH, HIT_BRAND_ABOUT, NULL);
-  if (HelpHover || (!AboutHover && (mUi.BrandMenuSel == 0))) {
-    UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 8, PopW - 12, RowH, 7, Theme->BgHover);
+    PopH = RowH * 3 + 16;
+    PopY = FooterY - PopH - 6;
+    if (PopY < 8) {
+      PopY = 8;
+    }
+
+    UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BgMain);
+    UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BorderStrong);
+
+    LangHover  = IsHoveredRect (PopX + 6, PopY + 8, PopW - 12, RowH, HIT_BRAND_LANG_MENU, NULL);
+    HelpHover  = IsHoveredRect (PopX + 6, PopY + 8 + RowH, PopW - 12, RowH, HIT_BRAND_HELP, NULL);
+    AboutHover = IsHoveredRect (PopX + 6, PopY + 8 + RowH * 2, PopW - 12, RowH, HIT_BRAND_ABOUT, NULL);
+    AnyHover   = LangHover || HelpHover || AboutHover;
+
+    // Row 0: Language >
+    RowY = PopY + 8;
+    if (LangHover || (!AnyHover && (mUi.BrandMenuSel == 0))) {
+      UiFillRoundedRectAA (Canvas, PopX + 6, RowY, PopW - 12, RowH, 7, Theme->BgHover);
+    }
+
+    UiDrawRoundedBorderAA (Canvas, PopX + 16, RowY + RowH / 2 - 8, 17, 17, 8, Theme->TextSecondary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 20, RowY + 9, "A", 12, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 40, RowY + 9, AgentStr (STRING_TOKEN (STR_MENU_LANGUAGE)), PopW - CurLangW - 72, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + PopW - 26 - CurLangW, RowY + 9, CurLangName, CurLangW + 2, Theme->TextMuted);
+    DrawChevron (Canvas, PopX + PopW - 16, RowY + RowH / 2, CHEVRON_RIGHT, Theme->TextMuted);
+    RegisterHitRect (PopX + 6, RowY, PopW - 12, RowH, HIT_BRAND_LANG_MENU, NULL);
+
+    // Row 1: Help
+    RowY = PopY + 8 + RowH;
+    if (HelpHover || (!AnyHover && (mUi.BrandMenuSel == 1))) {
+      UiFillRoundedRectAA (Canvas, PopX + 6, RowY, PopW - 12, RowH, 7, Theme->BgHover);
+    }
+
+    UiDrawRoundedBorderAA (Canvas, PopX + 16, RowY + RowH / 2 - 8, 17, 17, 8, Theme->TextSecondary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 21, RowY + 9, "?", 12, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 40, RowY + 9, AgentStr (STRING_TOKEN (STR_MENU_HELP)), PopW - 56, Theme->TextPrimary);
+    RegisterHitRect (PopX + 6, RowY, PopW - 12, RowH, HIT_BRAND_HELP, NULL);
+
+    // Row 2: About
+    RowY = PopY + 8 + RowH * 2;
+    if (AboutHover || (!AnyHover && (mUi.BrandMenuSel == 2))) {
+      UiFillRoundedRectAA (Canvas, PopX + 6, RowY, PopW - 12, RowH, 7, Theme->BgHover);
+    }
+
+    UiDrawRoundedBorderAA (Canvas, PopX + 16, RowY + RowH / 2 - 8, 17, 17, 8, Theme->TextSecondary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 22, RowY + 9, "i", 12, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 40, RowY + 9, AgentStr (STRING_TOKEN (STR_MENU_ABOUT)), PopW - 56, Theme->TextPrimary);
+    RegisterHitRect (PopX + 6, RowY, PopW - 12, RowH, HIT_BRAND_ABOUT, NULL);
   }
-
-  UiDrawRoundedBorderAA (Canvas, PopX + 16, PopY + 8 + RowH / 2 - 8, 17, 17, 8, Theme->TextSecondary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 21, PopY + 17, "?", 12, Theme->TextPrimary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 40, PopY + 17, "帮助", PopW - 56, Theme->TextPrimary);
-  RegisterHitRect (PopX + 6, PopY + 8, PopW - 12, RowH, HIT_BRAND_HELP, NULL);
-
-  // Item 2: 关于
-  if (AboutHover || (!HelpHover && (mUi.BrandMenuSel == 1))) {
-    UiFillRoundedRectAA (Canvas, PopX + 6, PopY + 8 + RowH, PopW - 12, RowH, 7, Theme->BgHover);
-  }
-
-  UiDrawRoundedBorderAA (Canvas, PopX + 16, PopY + 8 + RowH + RowH / 2 - 8, 17, 17, 8, Theme->TextSecondary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, PopX + 22, PopY + 17 + RowH, "i", 12, Theme->TextPrimary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, PopX + 40, PopY + 17 + RowH, "关于", PopW - 56, Theme->TextPrimary);
-  RegisterHitRect (PopX + 6, PopY + 8 + RowH, PopW - 12, RowH, HIT_BRAND_ABOUT, NULL);
 }
 
 STATIC
@@ -5981,111 +6829,121 @@ RenderInfoModal (
     UI_FONT_BOLD,
     DlgX + 20,
     DlgY + 15,
-    (mUi.InfoModalKind == UI_INFO_MODAL_HELP) ? "帮助与使用指南" : "关于 UEFI Agent",
+    (mUi.InfoModalKind == UI_INFO_MODAL_HELP)
+      ? AgentStr (STRING_TOKEN (STR_MODAL_HELP_TITLE))
+      : AgentStr (STRING_TOKEN (STR_MODAL_ABOUT_TITLE)),
     DlgW - 110,
     Theme->TextPrimary
     );
 
-  CloseX     = DlgX + DlgW - 68;
-  CloseY     = DlgY + 10;
-  CloseHover = IsHoveredRect (CloseX, CloseY, 52, 26, HIT_MODAL_CLOSE, NULL);
-  UiDrawButton (Canvas, &mUi.FontPack, CloseX, CloseY, 52, 26, "关闭", FALSE, FALSE, CloseHover, Theme);
-  RegisterHitRect (CloseX, CloseY, 52, 26, HIT_MODAL_CLOSE, NULL);
+  {
+    CONST CHAR8  *CloseLbl = AgentStr (STRING_TOKEN (STR_BTN_CLOSE));
+    INT32        CloseW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CloseLbl, AsciiStrLen (CloseLbl)) + 20;
+    if (CloseW < 52) { CloseW = 52; }
+    CloseX     = DlgX + DlgW - CloseW - 16;
+    CloseY     = DlgY + 10;
+    CloseHover = IsHoveredRect (CloseX, CloseY, CloseW, 26, HIT_MODAL_CLOSE, NULL);
+    UiDrawButton (Canvas, &mUi.FontPack, CloseX, CloseY, CloseW, 26, CloseLbl, FALSE, FALSE, CloseHover, Theme);
+    RegisterHitRect (CloseX, CloseY, CloseW, 26, HIT_MODAL_CLOSE, NULL);
+  }
 
   Y = DlgY + 60;
   if (mUi.InfoModalKind == UI_INFO_MODAL_HELP) {
     STATIC CONST struct {
-      CONST CHAR8  *Cmd;
-      CONST CHAR8  *Desc;
+      CONST CHAR8    *Cmd;
+      EFI_STRING_ID  CmdId;
+      EFI_STRING_ID  DescId;
     } mHelpRows[] = {
-      { "/new  /resume  /save  /compact", "新建、恢复、保存与压缩会话" },
-      { "/model  /models  /config  /status", "切换模型与查看运行状态" },
-      { "/reasoning [off|low|medium|high]", "设置模型推理等级" },
-      { "/lua <代码>  /luafile <路径>", "执行内嵌 Lua 5.4.7 脚本" },
-      { "/run <工具> [JSON]  /tools", "直接调用原生 UEFI/硬件工具" },
-      { "/policy  /audit  /rollback  /ro", "策略(lua_ro)、审计、回滚与只读" },
-      { "/net  /reconnect  /testapi  /export", "网络诊断、接口测试与导出对话" }
+      { "/new  /resume  /save  /compact",      0,                                  STRING_TOKEN (STR_HELP_CMD_1) },
+      { "/model  /models  /config  /status",   0,                                  STRING_TOKEN (STR_HELP_CMD_2) },
+      { "/reasoning [off|low|medium|high]",    0,                                  STRING_TOKEN (STR_HELP_CMD_3) },
+      { "/lang [zh-CN|en-US|auto|list]",       0,                                  STRING_TOKEN (STR_HELP_CMD_4) },
+      { NULL,                                  STRING_TOKEN (STR_HELP_CMD_5_SYN),  STRING_TOKEN (STR_HELP_CMD_5) },
+      { NULL,                                  STRING_TOKEN (STR_HELP_CMD_6_SYN),  STRING_TOKEN (STR_HELP_CMD_6) },
+      { "/policy  /audit  /rollback  /ro",     0,                                  STRING_TOKEN (STR_HELP_CMD_7) },
+      { "/net  /reconnect  /testapi  /export", 0,                                  STRING_TOKEN (STR_HELP_CMD_8) }
     };
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, "基本操作", DlgW - 40, Theme->TextPrimary);
-    Y += 24;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "· 直接输入问题发起诊断；输入 / 弹出指令菜单", DlgW - 40, Theme->TextSecondary);
-    Y += 21;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "· F2 / Ctrl+Space 切换中英文拼音；PgUp/PgDn 或滚轮翻页", DlgW - 40, Theme->TextSecondary);
-    Y += 21;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "· Tab / Shift+Tab 切换界面控件，Enter/Space 确认，ESC 返回输入", DlgW - 40, Theme->TextSecondary);
-    Y += 21;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "· AI 响应中按 ESC 或点红色停止按钮可立即中断", DlgW - 40, Theme->TextSecondary);
-    Y += 30;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_SEC_CTRL)), DlgW - 40, Theme->TextPrimary);
+    Y += 23;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_CTRL_1)), DlgW - 40, Theme->TextSecondary);
+    Y += 20;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_CTRL_2)), DlgW - 40, Theme->TextSecondary);
+    Y += 20;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_CTRL_3)), DlgW - 40, Theme->TextSecondary);
+    Y += 20;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_CTRL_4)), DlgW - 40, Theme->TextSecondary);
+    Y += 28;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, "常用指令", DlgW - 40, Theme->TextPrimary);
-    Y += 24;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_SEC_CMDS)), DlgW - 40, Theme->TextPrimary);
+    Y += 23;
     for (Idx = 0; Idx < (sizeof (mHelpRows) / sizeof (mHelpRows[0])); Idx++) {
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, DlgX + 20, Y, mHelpRows[Idx].Cmd, 316, Theme->TextPrimary);
-      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 340, Y, mHelpRows[Idx].Desc, DlgW - 358, Theme->TextSecondary);
-      Y += 23;
+      CONST CHAR8  *CmdText = (mHelpRows[Idx].Cmd != NULL) ? mHelpRows[Idx].Cmd : AgentStr (mHelpRows[Idx].CmdId);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, DlgX + 20, Y, CmdText, 316, Theme->TextPrimary);
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 340, Y, AgentStr (mHelpRows[Idx].DescId), DlgW - 358, Theme->TextSecondary);
+      Y += 22;
     }
 
-    Y += 10;
+    Y += 8;
     UiFillRect (Canvas, DlgX + 20, Y, DlgW - 40, 1, Theme->Border);
-    Y += 14;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, "Lua 5.4.7 原生接口与安全", DlgW - 40, Theme->TextPrimary);
-    Y += 24;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "内置模块: uefi / mem / hw / fs / disk / efi / gop（零 Shell 依赖）", DlgW - 40, Theme->TextSecondary);
-    Y += 21;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "写操作与镜像执行默认需确认，审计日志位于 \\EFI\\AiAgent\\audit.log", DlgW - 40, Theme->TextSecondary);
+    Y += 12;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_SEC_LUA)), DlgW - 40, Theme->TextPrimary);
+    Y += 22;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_LUA_1)), DlgW - 40, Theme->TextSecondary);
+    Y += 20;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_HELP_LUA_2)), DlgW - 40, Theme->TextSecondary);
   } else {
     INT32  ValX = DlgX + 108;
 
     UiFillRoundedRectAA (Canvas, DlgX + 20, Y + 2, 26, 26, 7, Theme->TextPrimary);
     UiFillCircleAA (Canvas, DlgX + 33, Y + 15, 5, Theme->BgMain);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.0", DlgW - 76, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.1", DlgW - 76, Theme->TextPrimary);
     Y += 38;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "Pre-OS 固件级原生 AI 硬件诊断与运维助手", DlgW - 40, Theme->TextSecondary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_DESC1)), DlgW - 40, Theme->TextSecondary);
     Y += 20;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "GOP 抗锯齿界面 · HTTPS/TLS · 原生 UEFI 工具集 · 内嵌 Lua 5.4.7", DlgW - 40, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_DESC2)), DlgW - 40, Theme->TextMuted);
     Y += 28;
 
     UiFillRect (Canvas, DlgX + 20, Y, DlgW - 40, 1, Theme->Border);
     Y += 16;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "作者", 80, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_LBL_AUTHOR)), 80, Theme->TextMuted);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, ValX, Y, "bin", DlgW - 128, Theme->TextPrimary);
     Y += 24;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "公众号", 80, Theme->TextMuted);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, ValX, Y, "UEFI那点事", DlgW - 128, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_LBL_WECHAT)), 80, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, ValX, Y, AgentStr (STRING_TOKEN (STR_ABOUT_WECHAT_NAME)), DlgW - 128, Theme->TextPrimary);
     Y += 24;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "博客", 80, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_LBL_BLOG)), 80, Theme->TextMuted);
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, ValX, Y, "https://ay123.net", DlgW - 128, Theme->Primary);
     Y += 24;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "版权信息", 80, Theme->TextMuted);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, ValX, Y, "Copyright (c) 2026 bin. All rights reserved.", DlgW - 128, Theme->TextSecondary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_LBL_LICENSE)), 80, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, ValX, Y, "Copyright (c) 2026 bin. BSD-2-Clause-Patent.", DlgW - 128, Theme->TextSecondary);
     Y += 24;
 
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "运行环境", 80, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_LBL_RUNTIME)), 80, Theme->TextMuted);
     AsciiSPrint (
       Line,
       sizeof (Line),
-      "UEFI %a · Lua 5.4.7 · %u 工具 · %ux%u",
+      AgentStr (STRING_TOKEN (STR_ABOUT_RUNTIME_FMT)),
       mUi.Telemetry.UefiVersion,
       (UINT32)AgentToolsCount (),
-      mUi.Width,
-      mUi.Height
+      (mUi.PhysWidth > 0U) ? mUi.PhysWidth : mUi.Width,
+      (mUi.PhysHeight > 0U) ? mUi.PhysHeight : mUi.Height
       );
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, ValX, Y, Line, DlgW - 128, Theme->TextSecondary);
     Y += 30;
 
     UiFillRect (Canvas, DlgX + 20, Y, DlgW - 40, 1, Theme->Border);
     Y += 12;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "基于 EDK II 与 Lua 5.4.7 构建。底层内存/硬件/NVRAM/磁盘", DlgW - 40, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_FOOT1)), DlgW - 40, Theme->TextMuted);
     Y += 19;
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, "写入存在风险，请在执行前仔细确认操作参数。", DlgW - 40, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_FOOT2)), DlgW - 40, Theme->TextMuted);
   }
 
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, DlgY + DlgH - 28, "按 ESC 或点击空白处关闭", DlgW - 40, Theme->TextMuted);
+  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, DlgY + DlgH - 28, AgentStr (STRING_TOKEN (STR_MODAL_CLOSE_HINT)), DlgW - 40, Theme->TextMuted);
 }
 
 VOID
@@ -6116,6 +6974,7 @@ AgentUiRender (
   RenderImePopup (&Canvas, Theme);
   RenderSlashPopup (&Canvas, Theme);
   RenderModelPopup (&Canvas, Theme);
+  RenderDisplayPopup (&Canvas, Theme);
   RenderBrandMenuPopup (&Canvas, Theme);
   RenderInfoModal (&Canvas, Theme);
 
@@ -6242,7 +7101,7 @@ HandleCommonUiHit (
     case HIT_BTN_STOP:
       if (mUi.IsBusy) {
         mUi.CancelRequested = TRUE;
-        AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "Stopping...");
+        AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_STOPPING)));
         return TRUE;
       }
 
@@ -6299,7 +7158,7 @@ HandleCommonUiHit (
         Clip[Len] = '\0';
         if (Len > 0) {
           InputInsertBytesAtCursor (Clip, Len);
-          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "Copied to input");
+          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_COPIED)));
         }
 
         return TRUE;
@@ -6379,11 +7238,30 @@ DispatchUiHitAction (
   } else if (Hr->Action == HIT_BRAND_MENU) {
     mUi.BrandMenuOpen = !mUi.BrandMenuOpen;
     if (mUi.BrandMenuOpen) {
-      mUi.ModelPopupOpen = FALSE;
-      mUi.BrandMenuSel   = 0;
-      mUi.KbFocus.Active = FALSE;
+      mUi.ModelPopupOpen   = FALSE;
+      mUi.DisplayPopupOpen = FALSE;
+      mUi.BrandMenuView    = BRAND_MENU_ROOT;
+      mUi.BrandMenuSel     = 0;
+      mUi.KbFocus.Active   = FALSE;
     }
 
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_BRAND_LANG_MENU) {
+    mUi.BrandMenuView = BRAND_MENU_LANG;
+    mUi.BrandMenuSel  = AgentStrGetActiveLanguageIndex ();
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_BRAND_BACK) {
+    mUi.BrandMenuView = BRAND_MENU_ROOT;
+    mUi.BrandMenuSel  = 0;
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_BRAND_LANG_ITEM) {
+    if (Hr->Param >= 0) {
+      AgentUiSetLanguage (AgentStrGetLanguageTag ((UINTN)Hr->Param));
+    }
+
+    mUi.BrandMenuOpen  = FALSE;
+    mUi.BrandMenuView  = BRAND_MENU_ROOT;
+    mUi.KbFocus.Active = FALSE;
     AgentUiRender ();
   } else if (Hr->Action == HIT_BRAND_HELP) {
     mUi.BrandMenuOpen  = FALSE;
@@ -6395,14 +7273,68 @@ DispatchUiHitAction (
     mUi.InfoModalKind  = UI_INFO_MODAL_ABOUT;
     mUi.KbFocus.Active = FALSE;
     AgentUiRender ();
+  } else if (Hr->Action == HIT_DISPLAY_PICKER) {
+    mUi.DisplayPopupOpen = !mUi.DisplayPopupOpen;
+    if (mUi.DisplayPopupOpen) {
+      mUi.ModelPopupOpen   = FALSE;
+      mUi.BrandMenuOpen    = FALSE;
+      mUi.DisplayPopupView = DISPLAY_POPUP_ROOT;
+      mUi.DisplayPopupSel  = 0;
+      mUi.DisplayPopupPage = 0;
+      mUi.KbFocus.Active   = FALSE;
+    }
+
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_DISPLAY_MENU_MODES) {
+    mUi.DisplayPopupView = DISPLAY_POPUP_MODES;
+    mUi.DisplayPopupPage = 0;
+    mUi.DisplayPopupSel  = 0;
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_DISPLAY_BACK) {
+    mUi.DisplayPopupView = DISPLAY_POPUP_ROOT;
+    mUi.DisplayPopupSel  = 0;
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_DISPLAY_MODE_PREV) {
+    if (mUi.DisplayPopupPage > 0) {
+      mUi.DisplayPopupPage--;
+      mUi.DisplayPopupSel = 0;
+      AgentUiRender ();
+    }
+  } else if (Hr->Action == HIT_DISPLAY_MODE_NEXT) {
+    UI_DISP_MODE_ENTRY  Modes[48];
+    UINTN               Total   = CollectValidDisplayModes (Modes, 48);
+    UINTN               PageCnt = (Total + UI_DISP_MODE_PAGE_SIZE - 1U) / UI_DISP_MODE_PAGE_SIZE;
+    if (mUi.DisplayPopupPage + 1U < PageCnt) {
+      mUi.DisplayPopupPage++;
+      mUi.DisplayPopupSel = 0;
+      AgentUiRender ();
+    }
+  } else if (Hr->Action == HIT_DISPLAY_SCALE_ITEM) {
+    mUi.DisplayPopupOpen = FALSE;
+    mUi.KbFocus.Active   = FALSE;
+    mUi.ScaleOverridePct = (Hr->Param >= 0) ? (UINT32)Hr->Param : 0U;
+    ConfigureVirtualCanvas ();
+    AgentUiRender ();
+  } else if (Hr->Action == HIT_DISPLAY_MODE_ITEM) {
+    mUi.DisplayPopupOpen = FALSE;
+    mUi.KbFocus.Active   = FALSE;
+    mUi.ModeOverride     = Hr->Param;
+    if (!mUi.EdidValid) {
+      ProbeDisplayEdid ();
+    }
+
+    SelectAndApplyGopMode ();
+    ConfigureVirtualCanvas ();
+    AgentUiRender ();
   } else if (Hr->Action == HIT_MODEL_PICKER) {
     mUi.ModelPopupOpen = !mUi.ModelPopupOpen;
     if (mUi.ModelPopupOpen) {
-      mUi.BrandMenuOpen  = FALSE;
-      mUi.ModelPopupView = MODEL_POPUP_ROOT;
-      mUi.ModelPopupSel  = 0;
-      mUi.ModelPopupPage = mUi.Config.ActiveModelIdx / UI_MODEL_PAGE_SIZE;
-      mUi.KbFocus.Active = FALSE;
+      mUi.BrandMenuOpen    = FALSE;
+      mUi.DisplayPopupOpen = FALSE;
+      mUi.ModelPopupView   = MODEL_POPUP_ROOT;
+      mUi.ModelPopupSel    = 0;
+      mUi.ModelPopupPage   = mUi.Config.ActiveModelIdx / UI_MODEL_PAGE_SIZE;
+      mUi.KbFocus.Active   = FALSE;
     }
 
     AgentUiRender ();
@@ -6622,7 +7554,18 @@ AgentUiReadLine (
       PollPointers (&Moved, &Clicked, &Wheel);
 
       if (Wheel != 0) {
-        if (mUi.ModelPopupOpen) {
+        if (mUi.DisplayPopupOpen) {
+          if (mUi.DisplayPopupView == DISPLAY_POPUP_MODES) {
+            UI_DISP_MODE_ENTRY  Modes[48];
+            UINTN               Total   = CollectValidDisplayModes (Modes, 48);
+            UINTN               PageCnt = (Total + UI_DISP_MODE_PAGE_SIZE - 1U) / UI_DISP_MODE_PAGE_SIZE;
+            if ((Wheel > 0) && (mUi.DisplayPopupPage > 0)) {
+              mUi.DisplayPopupPage--;
+            } else if ((Wheel < 0) && (mUi.DisplayPopupPage + 1U < PageCnt)) {
+              mUi.DisplayPopupPage++;
+            }
+          }
+        } else if (mUi.ModelPopupOpen) {
           UINTN  PageCnt = (mUi.Config.ModelCount + UI_MODEL_PAGE_SIZE - 1) / UI_MODEL_PAGE_SIZE;
           if ((Wheel > 0) && (mUi.ModelPopupPage > 0)) {
             mUi.ModelPopupPage--;
@@ -6677,10 +7620,29 @@ AgentUiReadLine (
         if (mUi.BrandMenuOpen &&
             ((HitIdx < 0) ||
              ((mUi.HitRects[HitIdx].Action != HIT_BRAND_MENU) &&
+              (mUi.HitRects[HitIdx].Action != HIT_BRAND_LANG_MENU) &&
+              (mUi.HitRects[HitIdx].Action != HIT_BRAND_BACK) &&
+              (mUi.HitRects[HitIdx].Action != HIT_BRAND_LANG_ITEM) &&
               (mUi.HitRects[HitIdx].Action != HIT_BRAND_HELP) &&
               (mUi.HitRects[HitIdx].Action != HIT_BRAND_ABOUT))))
         {
           mUi.BrandMenuOpen = FALSE;
+          mUi.BrandMenuView = BRAND_MENU_ROOT;
+          AgentUiRender ();
+          continue;
+        }
+
+        if (mUi.DisplayPopupOpen &&
+            ((HitIdx < 0) ||
+             ((mUi.HitRects[HitIdx].Action != HIT_DISPLAY_PICKER) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_SCALE_ITEM) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_MENU_MODES) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_BACK) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_MODE_ITEM) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_MODE_PREV) &&
+              (mUi.HitRects[HitIdx].Action != HIT_DISPLAY_MODE_NEXT))))
+        {
+          mUi.DisplayPopupOpen = FALSE;
           AgentUiRender ();
           continue;
         }
@@ -6772,18 +7734,63 @@ AgentUiReadLine (
       continue;
     }
 
-    // Keyboard navigation inside the sidebar "更多" menu
+    // Keyboard navigation inside the sidebar "More" menu
     if (mUi.BrandMenuOpen) {
+      BOOLEAN  IsShiftTab = ((KeyData.KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
+                            ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0);
+
       if (Key.ScanCode == SCAN_ESC) {
         mUi.BrandMenuOpen = FALSE;
+        mUi.BrandMenuView = BRAND_MENU_ROOT;
         AgentUiRender ();
-      } else if ((Key.ScanCode == SCAN_UP) || (Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t')) {
-        mUi.BrandMenuSel = (mUi.BrandMenuSel == 0) ? 1U : 0U;
+        continue;
+      }
+
+      if (mUi.BrandMenuView == BRAND_MENU_LANG) {
+        UINTN  LangCnt = AgentStrGetLanguageCount ();
+        if (LangCnt == 0) {
+          LangCnt = 1;
+        }
+
+        if ((Key.ScanCode == SCAN_LEFT) || (Key.UnicodeChar == L'\b') || (Key.UnicodeChar == 0x7F)) {
+          mUi.BrandMenuView = BRAND_MENU_ROOT;
+          mUi.BrandMenuSel  = 0;
+          AgentUiRender ();
+        } else if ((Key.ScanCode == SCAN_UP) || ((Key.UnicodeChar == L'\t') && IsShiftTab)) {
+          mUi.BrandMenuSel = (mUi.BrandMenuSel + LangCnt - 1U) % LangCnt;
+          AgentUiRender ();
+        } else if ((Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t')) {
+          mUi.BrandMenuSel = (mUi.BrandMenuSel + 1U) % LangCnt;
+          AgentUiRender ();
+        } else if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n') || (Key.UnicodeChar == L' ')) {
+          UI_HIT_RECT  Synth;
+          ZeroMem (&Synth, sizeof (Synth));
+          Synth.Action = HIT_BRAND_LANG_ITEM;
+          Synth.Param  = (INT32)mUi.BrandMenuSel;
+          DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested);
+        }
+
+        continue;
+      }
+
+      // BRAND_MENU_ROOT: 0 = Language, 1 = Help, 2 = About
+      if ((Key.ScanCode == SCAN_UP) || ((Key.UnicodeChar == L'\t') && IsShiftTab)) {
+        mUi.BrandMenuSel = (mUi.BrandMenuSel + 2U) % 3U;
         AgentUiRender ();
+      } else if ((Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t')) {
+        mUi.BrandMenuSel = (mUi.BrandMenuSel + 1U) % 3U;
+        AgentUiRender ();
+      } else if ((Key.ScanCode == SCAN_RIGHT) && (mUi.BrandMenuSel == 0)) {
+        UI_HIT_RECT  Synth;
+        ZeroMem (&Synth, sizeof (Synth));
+        Synth.Action = HIT_BRAND_LANG_MENU;
+        DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested);
       } else if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n') || (Key.UnicodeChar == L' ')) {
         UI_HIT_RECT  Synth;
         ZeroMem (&Synth, sizeof (Synth));
-        Synth.Action = (mUi.BrandMenuSel == 0) ? HIT_BRAND_HELP : HIT_BRAND_ABOUT;
+        Synth.Action = (mUi.BrandMenuSel == 0)
+                       ? HIT_BRAND_LANG_MENU
+                       : ((mUi.BrandMenuSel == 1) ? HIT_BRAND_HELP : HIT_BRAND_ABOUT);
         DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested);
       }
 
@@ -6971,6 +7978,219 @@ AgentUiReadLine (
       }
     }
 
+    // Keyboard navigation inside the status-bar Display / Scale popup
+    if (mUi.DisplayPopupOpen) {
+      BOOLEAN  IsShiftTab = ((KeyData.KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
+                            ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0);
+
+      if (Key.ScanCode == SCAN_ESC) {
+        mUi.DisplayPopupOpen = FALSE;
+        AgentUiRender ();
+        continue;
+      }
+
+      if (mUi.DisplayPopupView == DISPLAY_POPUP_ROOT) {
+        UINT32   ScaleItems[10];
+        UINTN    ScaleCnt  = CollectDisplayScaleItems (ScaleItems, 10);
+        BOOLEAN  ShowModes = (mUi.Gop != NULL) && (mUi.Gop->Mode != NULL) && (mUi.Gop->Mode->MaxMode > 1U);
+        UINTN    TotalRows = ScaleCnt + (ShowModes ? 1U : 0U);
+
+        if ((TotalRows > 0) && ((Key.ScanCode == SCAN_UP) || ((Key.UnicodeChar == L'\t') && IsShiftTab))) {
+          mUi.DisplayPopupSel = (mUi.DisplayPopupSel + TotalRows - 1U) % TotalRows;
+          AgentUiRender ();
+        } else if ((TotalRows > 0) && ((Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t'))) {
+          mUi.DisplayPopupSel = (mUi.DisplayPopupSel + 1U) % TotalRows;
+          AgentUiRender ();
+        } else if ((Key.ScanCode == SCAN_RIGHT) && ShowModes && (mUi.DisplayPopupSel == ScaleCnt)) {
+          mUi.DisplayPopupView = DISPLAY_POPUP_MODES;
+          mUi.DisplayPopupPage = 0;
+          mUi.DisplayPopupSel  = 0;
+          AgentUiRender ();
+        } else if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n') || (Key.UnicodeChar == L' ')) {
+          UI_HIT_RECT  Synth;
+          ZeroMem (&Synth, sizeof (Synth));
+          if (ShowModes && (mUi.DisplayPopupSel == ScaleCnt)) {
+            Synth.Action = HIT_DISPLAY_MENU_MODES;
+          } else if (mUi.DisplayPopupSel < ScaleCnt) {
+            Synth.Action = HIT_DISPLAY_SCALE_ITEM;
+            Synth.Param  = (INT32)ScaleItems[mUi.DisplayPopupSel];
+          }
+
+          DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested);
+        }
+
+        continue;
+      }
+
+      // DISPLAY_POPUP_MODES
+      {
+        UI_DISP_MODE_ENTRY  Modes[48];
+        UINTN               Total      = CollectValidDisplayModes (Modes, 48);
+        UINTN               PageCnt    = (Total + UI_DISP_MODE_PAGE_SIZE - 1U) / UI_DISP_MODE_PAGE_SIZE;
+        UINTN               StartIdx   = mUi.DisplayPopupPage * UI_DISP_MODE_PAGE_SIZE;
+        UINTN               RowsOnPage = (StartIdx < Total)
+                                         ? (((StartIdx + UI_DISP_MODE_PAGE_SIZE) <= Total) ? UI_DISP_MODE_PAGE_SIZE : (Total - StartIdx))
+                                         : 0;
+
+        if ((Key.ScanCode == SCAN_LEFT) || (Key.UnicodeChar == L'\b') || (Key.UnicodeChar == 0x7F)) {
+          mUi.DisplayPopupView = DISPLAY_POPUP_ROOT;
+          mUi.DisplayPopupSel  = 0;
+          AgentUiRender ();
+        } else if (Key.ScanCode == SCAN_PAGE_UP) {
+          if (mUi.DisplayPopupPage > 0) {
+            mUi.DisplayPopupPage--;
+            mUi.DisplayPopupSel = 0;
+            AgentUiRender ();
+          }
+        } else if (Key.ScanCode == SCAN_PAGE_DOWN) {
+          if (mUi.DisplayPopupPage + 1U < PageCnt) {
+            mUi.DisplayPopupPage++;
+            mUi.DisplayPopupSel = 0;
+            AgentUiRender ();
+          }
+        } else if ((RowsOnPage > 0) && ((Key.ScanCode == SCAN_UP) || ((Key.UnicodeChar == L'\t') && IsShiftTab))) {
+          mUi.DisplayPopupSel = (mUi.DisplayPopupSel + RowsOnPage - 1U) % RowsOnPage;
+          AgentUiRender ();
+        } else if ((RowsOnPage > 0) && ((Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t'))) {
+          mUi.DisplayPopupSel = (mUi.DisplayPopupSel + 1U) % RowsOnPage;
+          AgentUiRender ();
+        } else if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n') || (Key.UnicodeChar == L' ')) {
+          if (StartIdx + mUi.DisplayPopupSel < Total) {
+            UI_HIT_RECT  Synth;
+            ZeroMem (&Synth, sizeof (Synth));
+            Synth.Action = HIT_DISPLAY_MODE_ITEM;
+            Synth.Param  = Modes[StartIdx + mUi.DisplayPopupSel].ModeIdx;
+            DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested);
+          }
+        }
+
+        continue;
+      }
+    }
+
+    // Active Chinese Pinyin IME interception (above page/arrow handlers; bypass on slash commands)
+    if (mUi.UseGop && !mUi.KbFocus.Active && mUi.Ime.Enabled && (mUi.CurrentInput[0] != '/')) {
+      if (((Key.UnicodeChar >= L'a') && (Key.UnicodeChar <= L'z')) ||
+          ((Key.UnicodeChar == L'\'') && (mUi.Ime.PreeditLen > 0)))
+      {
+        if (UiImePushChar (&mUi.Ime, (CHAR8)Key.UnicodeChar)) {
+          AgentUiRender ();
+          continue;
+        }
+      }
+
+      if (mUi.Ime.PreeditLen > 0) {
+        if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= (CHAR16)(L'0' + UI_IME_PAGE_SIZE))) {
+          UINTN  Rel = (UINTN)(Key.UnicodeChar - L'1');
+          UINTN  Vis = (mUi.Ime.VisibleOnPage > 0) ? mUi.Ime.VisibleOnPage : UI_IME_PAGE_SIZE;
+          UINTN  Idx = mUi.Ime.PageStart + Rel;
+          if ((Rel < Vis) && (Idx < mUi.Ime.CandCount)) {
+            UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+            AgentUiRender ();
+          }
+
+          continue;
+        }
+
+        if (Key.UnicodeChar == L' ') {
+          UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+          if (Idx < mUi.Ime.CandCount) {
+            UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+            AgentUiRender ();
+          }
+
+          continue;
+        }
+
+        if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n')) {
+          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+          AgentUiRender ();
+          continue;
+        }
+
+        if ((Key.UnicodeChar == L'\b') || (Key.UnicodeChar == 0x7F)) {
+          UiImeBackspace (&mUi.Ime);
+          AgentUiRender ();
+          continue;
+        }
+
+        if (Key.ScanCode == SCAN_ESC) {
+          UiImeResetPreedit (&mUi.Ime);
+          AgentUiRender ();
+          continue;
+        }
+
+        if (Key.ScanCode == SCAN_LEFT) {
+          UiImeMoveSelection (&mUi.Ime, -1);
+          AgentUiRender ();
+          continue;
+        }
+
+        if (Key.ScanCode == SCAN_RIGHT) {
+          UiImeMoveSelection (&mUi.Ime, 1);
+          AgentUiRender ();
+          continue;
+        }
+
+        if ((Key.UnicodeChar == L'-') || (Key.UnicodeChar == L',') || (Key.UnicodeChar == L'[') ||
+            (Key.ScanCode == SCAN_UP) || (Key.ScanCode == SCAN_PAGE_UP))
+        {
+          UiImePagePrev (&mUi.Ime);
+          AgentUiRender ();
+          continue;
+        }
+
+        if ((Key.UnicodeChar == L'=') || (Key.UnicodeChar == L'.') || (Key.UnicodeChar == L']') ||
+            (Key.ScanCode == SCAN_DOWN) || (Key.ScanCode == SCAN_PAGE_DOWN))
+        {
+          UiImePageNext (&mUi.Ime);
+          AgentUiRender ();
+          continue;
+        }
+
+        // Auto-commit active candidate on uppercase ASCII or Chinese punctuation
+        if ((Key.UnicodeChar >= L'A') && (Key.UnicodeChar <= L'Z')) {
+          UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+          CHAR8  Ch  = (CHAR8)Key.UnicodeChar;
+          if (Idx < mUi.Ime.CandCount) {
+            UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+          } else {
+            UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+          }
+
+          InputInsertBytesAtCursor (&Ch, 1);
+          AgentUiRender ();
+          continue;
+        }
+
+        if ((Key.UnicodeChar >= 0x21) && (Key.UnicodeChar <= 0x7E)) {
+          CONST CHAR8  *ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, (CHAR8)Key.UnicodeChar);
+          if (ZhPunct != NULL) {
+            UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+            if (Idx < mUi.Ime.CandCount) {
+              UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+            } else {
+              UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+            }
+
+            InputInsertBytesAtCursor (ZhPunct, AsciiStrLen (ZhPunct));
+            AgentUiRender ();
+            continue;
+          }
+        }
+      } else if ((Key.UnicodeChar >= 0x20) && (Key.UnicodeChar <= 0x7E) && (Key.UnicodeChar != L'/')) {
+        CONST CHAR8  *ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, (CHAR8)Key.UnicodeChar);
+        if (ZhPunct != NULL) {
+          UINTN  PLen = AsciiStrLen (ZhPunct);
+          if (InputInsertBytesAtCursor (ZhPunct, PLen)) {
+            AgentUiRender ();
+          }
+
+          continue;
+        }
+      }
+    }
+
     if (Key.ScanCode == SCAN_PAGE_UP) {
       mUi.ScrollLinesFromBottom += 6;
       AgentUiRender ();
@@ -7032,77 +8252,6 @@ AgentUiReadLine (
       continue;
     }
 
-    // Active Chinese Pinyin IME interception (bypass when typing slash commands)
-    if (mUi.UseGop && mUi.Ime.Enabled && (mUi.CurrentInput[0] != '/')) {
-      if ((Key.UnicodeChar >= L'a') && (Key.UnicodeChar <= L'z')) {
-        if (UiImePushChar (&mUi.Ime, (CHAR8)Key.UnicodeChar)) {
-          AgentUiRender ();
-          continue;
-        }
-      }
-
-      if (mUi.Ime.PreeditLen > 0) {
-        if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'9')) {
-          UINTN  Idx = mUi.Ime.PageStart + (UINTN)(Key.UnicodeChar - L'1');
-          if (Idx < mUi.Ime.CandCount) {
-            UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
-            AgentUiRender ();
-          }
-
-          continue;
-        }
-
-        if (Key.UnicodeChar == L' ') {
-          if (mUi.Ime.CandCount > mUi.Ime.PageStart) {
-            UiImeCommitCandidate (&mUi.Ime, mUi.Ime.PageStart, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
-            AgentUiRender ();
-          }
-
-          continue;
-        }
-
-        if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n')) {
-          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
-          AgentUiRender ();
-          continue;
-        }
-
-        if ((Key.UnicodeChar == L'\b') || (Key.UnicodeChar == 0x7F)) {
-          UiImeBackspace (&mUi.Ime);
-          AgentUiRender ();
-          continue;
-        }
-
-        if (Key.ScanCode == SCAN_ESC) {
-          UiImeResetPreedit (&mUi.Ime);
-          AgentUiRender ();
-          continue;
-        }
-
-        if ((Key.UnicodeChar == L'-') || (Key.UnicodeChar == L',') || (Key.UnicodeChar == L'[') || (Key.ScanCode == SCAN_LEFT)) {
-          UiImePagePrev (&mUi.Ime);
-          AgentUiRender ();
-          continue;
-        }
-
-        if ((Key.UnicodeChar == L'=') || (Key.UnicodeChar == L'.') || (Key.UnicodeChar == L']') || (Key.ScanCode == SCAN_RIGHT)) {
-          UiImePageNext (&mUi.Ime);
-          AgentUiRender ();
-          continue;
-        }
-      } else if ((Key.UnicodeChar >= 0x20) && (Key.UnicodeChar <= 0x7E)) {
-        CONST CHAR8  *ZhPunct = UiImeMapChinesePunct ((CHAR8)Key.UnicodeChar);
-        if (ZhPunct != NULL) {
-          UINTN  PLen = AsciiStrLen (ZhPunct);
-          if (InputInsertBytesAtCursor (ZhPunct, PLen)) {
-            AgentUiRender ();
-          }
-
-          continue;
-        }
-      }
-    }
-
     if (Key.ScanCode == SCAN_LEFT) {
       if (mUi.CurrentCursorPos > 0) {
         mUi.CurrentCursorPos = Utf8PrevCharPos (mUi.CurrentInput, mUi.CurrentCursorPos);
@@ -7148,6 +8297,12 @@ AgentUiReadLine (
     }
 
     if (Key.ScanCode == SCAN_ESC) {
+      if (mUi.DisplayPopupOpen) {
+        mUi.DisplayPopupOpen = FALSE;
+        AgentUiRender ();
+        continue;
+      }
+
       if (mUi.BrandMenuOpen) {
         mUi.BrandMenuOpen = FALSE;
         AgentUiRender ();
@@ -7349,15 +8504,15 @@ AgentUiConfirmAction (
     UiDrawRoundedBorderAA (&Canvas, DlgX, DlgY, DlgW, DlgH, 12, Theme->BorderStrong);
 
     UiFillRect (&Canvas, DlgX + 1, DlgY + 42, DlgW - 2, 1, Theme->Border);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 13, "安全确认 (SAFETY GATE)", DlgW - 36, Theme->TextPrimary);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 13, AgentStr (STRING_TOKEN (STR_CONFIRM_TITLE)), DlgW - 36, Theme->TextPrimary);
 
-    AsciiSPrint (Line, sizeof (Line), "工具 : %a", (ToolName != NULL) ? ToolName : "");
+    AsciiSPrint (Line, sizeof (Line), AgentStr (STRING_TOKEN (STR_CONFIRM_TOOL_FMT)), (ToolName != NULL) ? ToolName : "");
     UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 18, DlgY + 54, Line, DlgW - 36, Theme->TextPrimary);
 
-    AsciiSPrint (Line, sizeof (Line), "级别 : %a", (SafetyLabel != NULL) ? SafetyLabel : "");
+    AsciiSPrint (Line, sizeof (Line), AgentStr (STRING_TOKEN (STR_CONFIRM_LEVEL_FMT)), (SafetyLabel != NULL) ? SafetyLabel : "");
     UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 18, DlgY + 78, Line, DlgW - 36, Theme->AccentRed);
 
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 18, DlgY + 104, "参数 :", DlgW - 36, Theme->TextMuted);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 18, DlgY + 104, AgentStr (STRING_TOKEN (STR_CONFIRM_ARGS)), DlgW - 36, Theme->TextMuted);
     UiFillRoundedRectAA (&Canvas, DlgX + 18, DlgY + 126, DlgW - 36, 32, 6, Theme->BgCode);
     UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_MONO, DlgX + 26, DlgY + 134, (DetailText != NULL) ? DetailText : "{}", DlgW - 52, Theme->TextPrimary);
 
@@ -7365,12 +8520,18 @@ AgentUiConfirmAction (
     BtnOkX = DlgX + 18;
     BtnNoX = BtnOkX + BtnW + 14;
 
-    UiFillRoundedRectAA (&Canvas, BtnOkX, BtnY, BtnW, BtnH, 8, Theme->Primary);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + 34, BtnY + 9, "[Y] 批准执行", BtnW - 16, Theme->PrimaryText);
+    {
+      CONST CHAR8  *OkLbl = AgentStr (STRING_TOKEN (STR_CONFIRM_APPROVE));
+      CONST CHAR8  *NoLbl = AgentStr (STRING_TOKEN (STR_CONFIRM_DENY));
+      INT32        OkW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, OkLbl, AsciiStrLen (OkLbl));
+      INT32        NoW    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, NoLbl, AsciiStrLen (NoLbl));
+      UiFillRoundedRectAA (&Canvas, BtnOkX, BtnY, BtnW, BtnH, 8, Theme->Primary);
+      UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + (BtnW - OkW) / 2, BtnY + 9, OkLbl, BtnW - 12, Theme->PrimaryText);
 
-    UiFillRoundedRectAA (&Canvas, BtnNoX, BtnY, BtnW, BtnH, 8, Theme->BgPill);
-    UiDrawRoundedBorderAA (&Canvas, BtnNoX, BtnY, BtnW, BtnH, 8, Theme->BorderStrong);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnNoX + 26, BtnY + 9, "[N / ESC] 拒绝", BtnW - 16, Theme->TextPrimary);
+      UiFillRoundedRectAA (&Canvas, BtnNoX, BtnY, BtnW, BtnH, 8, Theme->BgPill);
+      UiDrawRoundedBorderAA (&Canvas, BtnNoX, BtnY, BtnW, BtnH, 8, Theme->BorderStrong);
+      UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnNoX + (BtnW - NoW) / 2, BtnY + 9, NoLbl, BtnW - 12, Theme->TextPrimary);
+    }
 
     PresentFrame ();
   }
@@ -7489,7 +8650,7 @@ DrawSessionPickerDialog (
   UiDrawRoundedBorderAA (&Canvas, DlgX, DlgY, DlgW, DlgH, 12, Theme->BorderStrong);
 
   UiFillRect (&Canvas, DlgX + 1, DlgY + 44, DlgW - 2, 1, Theme->Border);
-  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 14, "恢复历史会话 (RESUME SESSION)", DlgW - 36, Theme->TextPrimary);
+  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 14, AgentStr (STRING_TOKEN (STR_RESUME_TITLE)), DlgW - 36, Theme->TextPrimary);
 
   CardX   = DlgX + 18;
   CardW   = DlgW - 36;
@@ -7522,11 +8683,11 @@ DrawSessionPickerDialog (
 
     Tag[0] = '\0';
     if ((Idx == DefaultIdx) && (Info->Slot == ActiveSlot)) {
-      AsciiSPrint (Tag, sizeof (Tag), " [最新/当前]");
+      AsciiSPrint (Tag, sizeof (Tag), "%a", AgentStr (STRING_TOKEN (STR_RESUME_TAG_BOTH)));
     } else if (Idx == DefaultIdx) {
-      AsciiSPrint (Tag, sizeof (Tag), " [最新]");
+      AsciiSPrint (Tag, sizeof (Tag), "%a", AgentStr (STRING_TOKEN (STR_RESUME_TAG_LATEST)));
     } else if (Info->Slot == ActiveSlot) {
-      AsciiSPrint (Tag, sizeof (Tag), " [当前]");
+      AsciiSPrint (Tag, sizeof (Tag), "%a", AgentStr (STRING_TOKEN (STR_RESUME_TAG_ACTIVE)));
     }
 
     AsciiSPrint (
@@ -7580,21 +8741,30 @@ DrawSessionPickerDialog (
     UI_FONT_REGULAR,
     DlgX + 18,
     DlgY + DlgH - 72,
-    "↑↓ 选择会话 | Enter / 点击恢复 | Del 删除 | ESC 取消",
+    AgentStr (STRING_TOKEN (STR_RESUME_HINT)),
     DlgW - 36,
     Theme->TextMuted
     );
 
-  UiFillRoundedRectAA (&Canvas, BtnOkX, BtnY, BtnOkW, BtnH, 8, Theme->Primary);
-  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + 20, BtnY + 9, "[Enter] 恢复会话", BtnOkW - 16, Theme->PrimaryText);
+  {
+    CONST CHAR8  *OkLbl     = AgentStr (STRING_TOKEN (STR_RESUME_BTN_OK));
+    CONST CHAR8  *DelLbl    = AgentStr (STRING_TOKEN (STR_RESUME_BTN_DEL));
+    CONST CHAR8  *CancelLbl = AgentStr (STRING_TOKEN (STR_RESUME_BTN_CANCEL));
+    INT32        OkW        = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, OkLbl, AsciiStrLen (OkLbl));
+    INT32        DelW       = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, DelLbl, AsciiStrLen (DelLbl));
+    INT32        CanW       = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CancelLbl, AsciiStrLen (CancelLbl));
 
-  UiFillRoundedRectAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BgPill);
-  UiDrawRoundedBorderAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BorderStrong);
-  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnDelX + 22, BtnY + 9, "[Del] 删除", BtnDelW - 16, Theme->AccentRed);
+    UiFillRoundedRectAA (&Canvas, BtnOkX, BtnY, BtnOkW, BtnH, 8, Theme->Primary);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + (BtnOkW - OkW) / 2, BtnY + 9, OkLbl, BtnOkW - 12, Theme->PrimaryText);
 
-  UiFillRoundedRectAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BgPill);
-  UiDrawRoundedBorderAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BorderStrong);
-  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnCancelX + 22, BtnY + 9, "[ESC] 取消", BtnCancelW - 16, Theme->TextPrimary);
+    UiFillRoundedRectAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BgPill);
+    UiDrawRoundedBorderAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BorderStrong);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnDelX + (BtnDelW - DelW) / 2, BtnY + 9, DelLbl, BtnDelW - 12, Theme->AccentRed);
+
+    UiFillRoundedRectAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BgPill);
+    UiDrawRoundedBorderAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BorderStrong);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnCancelX + (BtnCancelW - CanW) / 2, BtnY + 9, CancelLbl, BtnCancelW - 12, Theme->TextPrimary);
+  }
 
   PresentFrame ();
 }

@@ -392,7 +392,7 @@ AgentPolicyFormat (
   }
 
   if (!Any) {
-    AgentStrBufAppend (OutBuf, "  (none — using global safety defaults)\n");
+    AgentStrBufAppend (OutBuf, "  (none -- using global safety defaults)\n");
   }
 
   AgentStrBufAppend (OutBuf, "Usage: /policy [show | allow <tool|lua_ro> | ask <tool> | deny <tool> | reset]");

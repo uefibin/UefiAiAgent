@@ -7,7 +7,7 @@
 [Defines]
   PLATFORM_NAME                  = UefiAiAgent
   PLATFORM_GUID                  = C3D4E5F6-7A8B-4C9D-8E1F-2A3B4C5D6E7F
-  PLATFORM_VERSION               = 1.0
+  PLATFORM_VERSION               = 2.1
   DSC_SPECIFICATION              = 0x00010006
   OUTPUT_DIRECTORY               = Build/UefiAiAgent
   SUPPORTED_ARCHITECTURES        = X64
@@ -42,6 +42,8 @@
   PcdLib|MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
   MemoryAllocationLib|MdePkg/Library/UefiMemoryAllocationLib/UefiMemoryAllocationLib.inf
   UefiLib|MdePkg/Library/UefiLib/UefiLib.inf
+  HiiLib|MdeModulePkg/Library/UefiHiiLib/UefiHiiLib.inf
+  UefiHiiServicesLib|MdeModulePkg/Library/UefiHiiServicesLib/UefiHiiServicesLib.inf
   BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
   BaseMemoryLib|MdePkg/Library/BaseMemoryLib/BaseMemoryLib.inf
   PrintLib|MdePkg/Library/BasePrintLib/BasePrintLib.inf

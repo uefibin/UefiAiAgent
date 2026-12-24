@@ -12,6 +12,7 @@
 #include "AgentCore.h"
 #include "AgentSession.h"
 #include "AgentJson.h"
+#include "AgentStrings.h"
 
 STATIC
 VOID
@@ -145,27 +146,28 @@ UefiMain (
   }
 
   AgentConfigLoad (Config);
+  AgentStrInit (Config->Language);
   CollectBasicTelemetry (&Telemetry);
 
   // Bring up GOP UI immediately so the user sees the interface without waiting on DHCP/USB.
   AgentUiInit (Config);
   AgentUiSetTelemetry (&Telemetry);
   AgentCoreInit (CoreCtx, Config);
-  AgentUiSetStatus ("正在初始化系统...", TRUE);
+  AgentUiSetStatus (AgentStr (STRING_TOKEN (STR_STAGE_INIT_SYS)), TRUE);
   AgentUiRender ();
 
   AgentUiSetBusyPump (TRUE);
   CollectHwTelemetry (&Telemetry);
   AgentUiSetTelemetry (&Telemetry);
 
-  OnStartupStage ("正在加载 TLS 根证书...", NULL);
+  OnStartupStage (AgentStr (STRING_TOKEN (STR_STAGE_LOAD_CA)), NULL);
   ZeroMem (&CaState, sizeof (CaState));
   AgentTlsLoadCaBundle (Config, &CaState);
   Telemetry.TlsReady = CaState.CaLoaded;
   AsciiSPrint (Telemetry.TlsCaStatus, sizeof (Telemetry.TlsCaStatus), "%a", CaState.Summary);
   AgentUiSetTelemetry (&Telemetry);
 
-  OnStartupStage ("正在初始化网络...", NULL);
+  OnStartupStage (AgentStr (STRING_TOKEN (STR_STAGE_INIT_NET)), NULL);
   NetSt = AgentNetEnsureConnectedEx (Config, TRUE, OnStartupStage, AgentUiPollCancel, NULL);
 
   CollectNetTelemetry (&Telemetry);
@@ -251,6 +253,7 @@ UefiMain (
 
   AgentCoreShutdown (CoreCtx);
   AgentUiShutdown ();
+  AgentStrShutdown ();
   AgentTlsFreeCaBundle ();
 
   FreePool (InputLine);

@@ -302,7 +302,7 @@ AgentParseDisplayScalePct (
     }
   }
 
-  if ((Pct < 100U) || (Pct > 250U)) {
+  if ((Pct < 100U) || (Pct > 300U)) {
     return FALSE;
   }
 
@@ -465,7 +465,7 @@ AgentConfigInitDefaults (
     "Block I/O disks, raw LBA & NVMe/ATA SMART (disk_list/disk_read_lba/storage_smart), "
     "multi-volume files (fs_list/fs_read/fs_write), NVRAM & Boot Manager (nvram_list/nvram_get/nvram_set/boot_list/boot_set/set_boot_next), "
     "HII/BIOS Setup IFR & ConfigRouting (hii_list/hii_get/hii_set), network status, power control, "
-    "embedded Lua 5.4 scripting (lua_exec with uefi/mem/hw/fs/disk/efi/gop native binary APIs — prefer read_only=true for inspections and binary parsing, read_only=false for writes or launching .efi images), and task/memory tools (plan_update/memory_save). "
+    "embedded Lua 5.4 scripting (lua_exec with uefi/mem/hw/fs/disk/efi/gop native binary APIs -- prefer read_only=true for inspections and binary parsing, read_only=false for writes or launching .efi images), and task/memory tools (plan_update/memory_save). "
     "Always verify facts with tools instead of guessing. Never repeat an identical failing tool call. Be concise and structured."
     );
   UnicodeSPrint (Config->CaCertPath, sizeof (Config->CaCertPath), L"\\EFI\\AiAgent\\cacerts.esl");
@@ -474,6 +474,7 @@ AgentConfigInitDefaults (
   Config->MaxSteps          = 32;
   Config->MaxTokens         = 32768;
   Config->ReasoningEffort   = AGENT_REASONING_OFF;
+  CopyAsciiSafe (Config->Language, sizeof (Config->Language), "zh-CN");
   Config->ContextMaxKb      = 64;
   Config->AutoCompact       = TRUE;
   Config->StreamEnabled     = TRUE;
@@ -616,6 +617,13 @@ ApplyGlobalKeyValue (
     UINT32  Ar = 0;
     if (AgentParseDisplayAspect1000 (Val, &Ar)) {
       Config->DisplayAspect1000 = Ar;
+    }
+  } else if ((AgentAsciiStriCmp (Key, "language") == 0) ||
+             (AgentAsciiStriCmp (Key, "lang") == 0))
+  {
+    CHAR8  Norm[16];
+    if (AgentNormalizeLanguageTag (Val, Norm, sizeof (Norm))) {
+      CopyAsciiSafe (Config->Language, sizeof (Config->Language), Norm);
     }
   } else if (AgentAsciiStriCmp (Key, "display_scale") == 0) {
     UINT32  Scale = 0;
@@ -976,7 +984,7 @@ AgentConfigFormatSummary (
     CONST CHAR8  *Prov = Config->Models[Config->ActiveModelIdx].Provider;
     AgentStrBufAppendFmt (
       OutBuf,
-      "Model      : %a (%a, %u/%u — use /model or click header)\n",
+      "Model      : %a (%a, %u/%u -- use /model or click header)\n",
       Config->Model,
       Prov,
       (UINT32)(Config->ActiveModelIdx + 1),
@@ -987,6 +995,7 @@ AgentConfigFormatSummary (
   }
 
   AgentStrBufAppendFmt (OutBuf, "API Key    : %a\n", MaskedKey);
+  AgentStrBufAppendFmt (OutBuf, "Language   : %a\n", Config->Language);
   AgentStrBufAppendFmt (OutBuf, "Reasoning  : %a\n", AgentReasoningEffortLabel (Config->ReasoningEffort));
   AgentStrBufAppendFmt (OutBuf, "CA Bundle  : %a\n", (CaUtf8 != NULL) ? CaUtf8 : "(none)");
   AgentStrBufAppendFmt (
@@ -1106,4 +1115,67 @@ AgentParseReasoningEffort (
   }
 
   return FALSE;
+}
+
+BOOLEAN
+AgentNormalizeLanguageTag (
+  IN  CONST CHAR8  *Val,
+  OUT CHAR8        *OutTag,
+  IN  UINTN        OutSize
+  )
+{
+  CONST CHAR8  *P;
+  UINTN        Len = 0;
+
+  if ((Val == NULL) || (OutTag == NULL) || (OutSize < 8)) {
+    return FALSE;
+  }
+
+  while ((*Val == ' ') || (*Val == '\t')) {
+    Val++;
+  }
+
+  if (*Val == '\0') {
+    return FALSE;
+  }
+
+  if (AgentAsciiStriCmp (Val, "auto") == 0) {
+    CopyAsciiSafe (OutTag, OutSize, "auto");
+    return TRUE;
+  }
+
+  if ((AgentAsciiStriCmp (Val, "zh") == 0) ||
+      (AgentAsciiStriCmp (Val, "zh-cn") == 0) ||
+      (AgentAsciiStriCmp (Val, "zh_cn") == 0) ||
+      (AgentAsciiStriCmp (Val, "cn") == 0) ||
+      (AgentAsciiStriCmp (Val, "chinese") == 0))
+  {
+    CopyAsciiSafe (OutTag, OutSize, "zh-CN");
+    return TRUE;
+  }
+
+  if ((AgentAsciiStriCmp (Val, "en") == 0) ||
+      (AgentAsciiStriCmp (Val, "en-us") == 0) ||
+      (AgentAsciiStriCmp (Val, "en_us") == 0) ||
+      (AgentAsciiStriCmp (Val, "english") == 0))
+  {
+    CopyAsciiSafe (OutTag, OutSize, "en-US");
+    return TRUE;
+  }
+
+  // Accept any valid RFC 4646 ASCII tag ([A-Za-z0-9-]) defined in .uni
+  for (P = Val; *P != '\0'; P++) {
+    BOOLEAN  Ok = ((*P >= 'a') && (*P <= 'z')) ||
+                  ((*P >= 'A') && (*P <= 'Z')) ||
+                  ((*P >= '0') && (*P <= '9')) ||
+                  (*P == '-');
+    if (!Ok || (Len + 1 >= OutSize)) {
+      return FALSE;
+    }
+
+    OutTag[Len++] = *P;
+  }
+
+  OutTag[Len] = '\0';
+  return (Len >= 2);
 }

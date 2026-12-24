@@ -48,9 +48,11 @@ context_kb = 64
 auto_compact = true
 stream = true
 # reasoning_effort = off
+# UI language (RFC 4646 tag in UefiAiAgentStrings.uni): zh-CN | en-US | auto
+# language = zh-CN
 # Optional font binary on ESP for native CJK display
 font_path = \EFI\AiAgent\uifont.bin
-# Optional display tuning (auto | W:H, e.g. 16:9; auto | 100..250)
+# Optional display tuning (auto | W:H, e.g. 16:9; auto | 100..300)
 # display_aspect = auto
 # display_scale = auto
 

@@ -190,6 +190,16 @@ AgentUiGetDarkTheme (
   VOID
   );
 
+BOOLEAN
+AgentUiSetLanguage (
+  IN CONST CHAR8  *LangCode
+  );
+
+CONST CHAR8 *
+AgentUiGetLanguage (
+  VOID
+  );
+
 VOID
 AgentUiSetAutoApprove (
   IN BOOLEAN  AutoApprove

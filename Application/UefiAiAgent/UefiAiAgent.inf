@@ -9,13 +9,15 @@
   BASE_NAME                      = UefiAiAgent
   FILE_GUID                      = 7F3A1D8E-9C4B-4E2F-A5D6-8E7F9A0B1C2D
   MODULE_TYPE                    = UEFI_APPLICATION
-  VERSION_STRING                 = 1.0
+  VERSION_STRING                 = 2.1
   ENTRY_POINT                    = UefiMain
 
 [Sources]
   Main.c
   Common.c
   Config.c
+  AgentStrings.c
+  UefiAiAgentStrings.uni
   Json.c
   TlsCaLoader.c
   HttpClient.c
@@ -54,6 +56,8 @@
   UefiBootServicesTableLib
   UefiRuntimeServicesTableLib
   UefiLib
+  HiiLib
+  UefiHiiServicesLib
   BaseLib
   BaseMemoryLib
   MemoryAllocationLib

@@ -6,6 +6,7 @@
 
 #include "AgentHttp.h"
 #include "AgentJson.h"
+#include "AgentStrings.h"
 #include <Protocol/ServiceBinding.h>
 #include <Protocol/Http.h>
 #include <Protocol/HttpCallback.h>
@@ -1581,7 +1582,7 @@ AgentNetEnsureConnectedEx (
 
   // Phase 1: Ensure USB host controllers and USB networking drivers (RNDIS / CDC-NCM / CDC-ECM) are bound.
   if (StageCb != NULL) {
-    StageCb ("正在检测 USB/网卡驱动...", CbContext);
+    StageCb (AgentStr (STRING_TOKEN (STR_STAGE_NET_DRV)), CbContext);
   }
 
   if (!HasProtocolInstance (&gEfiUsbIoProtocolGuid) || !HasProtocolInstance (&gEfiSimpleNetworkProtocolGuid)) {
@@ -1630,7 +1631,7 @@ AgentNetEnsureConnectedEx (
       !HasProtocolInstance (&gEfiIp4Config2ProtocolGuid))
   {
     if (StageCb != NULL) {
-      StageCb ("正在加载网络协议栈...", CbContext);
+      StageCb (AgentStr (STRING_TOKEN (STR_STAGE_NET_STACK)), CbContext);
     }
 
     NetDbgLine ("[Phase3] Loading missing NetworkPkg drivers...");
@@ -1764,7 +1765,12 @@ AgentNetEnsureConnectedEx (
     if ((WaitLoops == 0) || ((WaitLoops % 5) == 0)) {
       if (StageCb != NULL) {
         CHAR8  StageBuf[64];
-        AsciiSPrint (StageBuf, sizeof (StageBuf), "正在获取 IP (DHCP %u/8s)...", (UINT32)(WaitLoops / 5 + 1));
+        AsciiSPrint (
+          StageBuf,
+          sizeof (StageBuf),
+          AgentStr (STRING_TOKEN (STR_STAGE_NET_DHCP_FMT)),
+          (UINT32)(WaitLoops / 5 + 1)
+          );
         StageCb (StageBuf, CbContext);
       }
     }

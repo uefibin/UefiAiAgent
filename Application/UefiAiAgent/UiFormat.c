@@ -664,7 +664,7 @@ FormatLuaExec (
 
   AgentStrBufAppendFmt (
     Out,
-    "Lua 5.4 [%a]  : %a · %ld ms · %ld KB · %ld mut",
+    "Lua 5.4 [%a]  : %a \xC2\xB7 %ld ms \xC2\xB7 %ld KB \xC2\xB7 %ld mut",
     Ro ? "RO" : "RW",
     (Status != NULL) ? Status : "?",
     ElapsedMs,

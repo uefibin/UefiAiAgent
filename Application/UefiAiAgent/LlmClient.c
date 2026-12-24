@@ -7,6 +7,7 @@
 #include "AgentLlm.h"
 #include "AgentJson.h"
 #include "AgentTools.h"
+#include "AgentStrings.h"
 
 STATIC
 CONST CHAR8 *
@@ -1243,14 +1244,14 @@ AgentLlmChatStream (
     if (AgentAsciiStriCmp (Sse->FinishReason, "length") == 0) {
       AppendNoticeToString (
         &Result->AssistantText,
-        "\n\n[提示: 已达到 max_tokens 上限，回答被截断；可在 agent.ini 调大 max_tokens]"
+        AgentStr (STRING_TOKEN (STR_LLM_MAX_TOKENS))
         );
     } else if (!StreamComplete) {
       CHAR8  Notice[224];
       AsciiSPrint (
         Notice,
         sizeof (Notice),
-        "\n\n[提示: 流式连接中断，回答可能不完整 (%a)]",
+        AgentStr (STRING_TOKEN (STR_LLM_STREAM_DROP_FMT)),
         (HttpRsp.TruncateReason[0] != '\0') ? HttpRsp.TruncateReason : "stream ended before [DONE]"
         );
       AppendNoticeToString (&Result->AssistantText, Notice);
@@ -1382,14 +1383,14 @@ AgentLlmChatStream (
     if ((FinishStr != NULL) && (AgentAsciiStriCmp (FinishStr, "length") == 0)) {
       AppendNoticeToString (
         &Result->AssistantText,
-        "\n\n[提示: 已达到 max_tokens 上限，回答被截断；可在 agent.ini 调大 max_tokens]"
+        AgentStr (STRING_TOKEN (STR_LLM_MAX_TOKENS))
         );
     } else if (HttpRsp.Truncated) {
       CHAR8  Notice[224];
       AsciiSPrint (
         Notice,
         sizeof (Notice),
-        "\n\n[提示: 响应接收不完整 (%a)]",
+        AgentStr (STRING_TOKEN (STR_LLM_INCOMPLETE_FMT)),
         (HttpRsp.TruncateReason[0] != '\0') ? HttpRsp.TruncateReason : "truncated"
         );
       AppendNoticeToString (&Result->AssistantText, Notice);

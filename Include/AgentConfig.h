@@ -39,6 +39,7 @@ typedef struct {
   UINT32               MaxSteps;
   UINT32               MaxTokens;
   UINT8                ReasoningEffort;
+  CHAR8                Language[16];
   UINT32               ContextMaxKb;
   BOOLEAN              AutoCompact;
   BOOLEAN              StreamEnabled;
@@ -126,4 +127,11 @@ BOOLEAN
 AgentParseReasoningEffort (
   IN  CONST CHAR8  *Val,
   OUT UINT8        *OutEffort
+  );
+
+BOOLEAN
+AgentNormalizeLanguageTag (
+  IN  CONST CHAR8  *Val,
+  OUT CHAR8        *OutTag,
+  IN  UINTN        OutSize
   );

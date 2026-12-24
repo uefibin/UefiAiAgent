@@ -6,7 +6,7 @@
 
 ## 功能概览
 
-- **原生 GOP 图形界面**：抗锯齿中英文字库、内置 `F2` 拼音输入法、亮/暗色主题、鼠标与全键盘（`Tab` / `Shift+Tab`）操作，支持分辨率与宽高比自适应。
+- **原生 GOP 图形界面**：抗锯齿中英文字库、EDK II `.uni` + HII 国际化（`更多 → 语言` / `/lang`，支持 `PlatformLang` 自动识别）、升级 `F2` 拼音输入法（DP 分词、整句组词、简拼、MRU 词频记忆与扩展标点）、亮/暗色主题、鼠标与全键盘（`Tab` / `Shift+Tab`）操作，状态栏分辨率一键缩放（100%–300% + GOP 模式切换 + EDID DPI 自适应）。
 - **多模型 AI 对话**：兼容 OpenAI / DeepSeek / Gemini / Ollama 等 OpenAI-compatible 接口；支持流式输出、模型与推理等级（`Off` / `Low` / `Medium` / `High`）切换、上下文自动压缩、NVRAM 会话持久化与 `/resume`。
 - **36 个原生 UEFI / 硬件工具**：覆盖系统信息、SMBIOS / ACPI、PCIe 配置空间、内存 / MMIO / IO / CMOS / CPUID / MSR、磁盘 / LBA / SMART、ESP 文件、NVRAM 变量、启动项、HII 表单、网络与电源控制。
 - **内嵌 Lua 5.4.7 引擎**：不依赖 UEFI Shell，内置 `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` 原生模块。
@@ -92,6 +92,7 @@ stream = true
 context_kb = 64
 auto_compact = true
 # reasoning_effort = off
+# language = zh-CN
 # display_aspect = auto
 # display_scale = auto
 ```
@@ -122,6 +123,8 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 | `/run <工具> [JSON]` | 直接调用原生 UEFI / 硬件工具 |
 | `/resume` / `/compact` | 恢复 NVRAM 历史会话 / 压缩上下文 |
 | `/ro` / `/policy` / `/audit` / `/rollback` | 只读模式、策略、审计日志与回滚 |
+| `/lang [zh-CN\|en-US\|auto\|list]` | 通过 EDK II `.uni` / HII 切换界面语言 |
+| `/display [mode\|aspect\|scale]` | 查看或调整 GOP 分辨率、宽高比与缩放 |
 | `/net` / `/reconnect` / `/testapi` | 网络诊断、重连与 API 连通性测试 |
 
 ## 注意事项

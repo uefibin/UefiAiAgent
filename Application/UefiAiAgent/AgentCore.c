@@ -9,6 +9,7 @@
 #include "AgentJson.h"
 #include "AgentPolicy.h"
 #include "AgentHttp.h"
+#include "AgentStrings.h"
 #include <Guid/FileInfo.h>
 
 #define AGENT_MAX_TOOL_HISTORY_BYTES   4096
@@ -1157,6 +1158,7 @@ HandleSlashCommand (
       "/lua <code>         Execute an embedded Lua 5.4 script\n"
       "/luafile <path> [args...]  Execute a Lua script file from ESP\n"
       "/raw / /theme / /auto  Toggle JSON view, Dark theme, or Auto-run\n"
+      "/lang [zh-CN|en-US|auto|list]  Switch UI language via EDK II HII (.uni)\n"
       "/export [path]      Export chat log to ESP Markdown\n"
       "/clear              Clear screen & in-memory history\n"
       "/quit               Save session & exit cleanly"
@@ -2178,6 +2180,53 @@ HandleSlashCommand (
     return;
   }
 
+  if ((AgentAsciiStriCmp (CmdLine, "/lang") == 0) ||
+      (AgentAsciiStrniCmp (CmdLine, "/lang ", 6) == 0))
+  {
+    CHAR8  Msg[192];
+
+    if (AgentAsciiStrniCmp (CmdLine, "/lang ", 6) == 0) {
+      CONST CHAR8  *Arg = AgentTrimAscii ((CHAR8 *)(CmdLine + 6));
+      if (AgentAsciiStriCmp (Arg, "list") == 0) {
+        AsciiSPrint (
+          Msg,
+          sizeof (Msg),
+          AgentStr (STRING_TOKEN (STR_LANG_LIST_FMT)),
+          AgentStrGetLanguage (),
+          AgentStrGetSupportedLanguages ()
+          );
+        AgentUiAppendMessage (MSG_SYSTEM, "LANGUAGE", Msg);
+        return;
+      }
+
+      if (!AgentUiSetLanguage (Arg)) {
+        AsciiSPrint (
+          Msg,
+          sizeof (Msg),
+          AgentStr (STRING_TOKEN (STR_LANG_INVALID_FMT)),
+          Arg,
+          AgentStrGetSupportedLanguages ()
+          );
+        AgentUiAppendMessage (MSG_ERROR, "LANGUAGE", Msg);
+        return;
+      }
+    } else {
+      AgentStrCycleLanguage ();
+      AgentUiSetLanguage (AgentStrGetLanguage ());
+    }
+
+    AsciiSPrint (Ctx->Config.Language, sizeof (Ctx->Config.Language), "%a", AgentStrGetLanguage ());
+    AsciiSPrint (
+      Msg,
+      sizeof (Msg),
+      AgentStr (STRING_TOKEN (STR_LANG_SWITCHED_FMT)),
+      AgentStr (STRING_TOKEN (STR_LANG_SELF_NAME)),
+      AgentStrGetLanguage ()
+      );
+    AgentUiAppendMessage (MSG_SYSTEM, "LANGUAGE", Msg);
+    return;
+  }
+
   if (AgentAsciiStriCmp (CmdLine, "/auto") == 0) {
     AgentUiSetAutoApprove (!AgentUiGetAutoApprove ());
     Ctx->Config.AutoApprove = AgentUiGetAutoApprove ();
@@ -2800,7 +2849,7 @@ AgentCoreProcessInput (
         AgentUiAppendMessage (MSG_SYSTEM, "LOOP GUARD", "Intercepted repeated identical tool call to prevent stalling.");
         AgentStrBufAppendFmt (
           &ToolOut,
-          "{\"error\":\"LOOP_GUARD: You repeated identical call %a with the same arguments. Do NOT repeat it again — vary parameters, try a different tool, or summarize verified findings.\"}",
+          "{\"error\":\"LOOP_GUARD: You repeated identical call %a with the same arguments. Do NOT repeat it again -- vary parameters, try a different tool, or summarize verified findings.\"}",
           (Tc->Name != NULL) ? Tc->Name : "tool"
           );
       } else {
@@ -2922,7 +2971,11 @@ AgentCoreProcessInput (
   }
 
   if (StoppedByUser) {
-    AgentUiAppendMessage (MSG_SYSTEM, "STOPPED", "已停止 AI 响应 (Stopped by user).");
+    AgentUiAppendMessage (
+      MSG_SYSTEM,
+      "STOPPED",
+      AgentStr (STRING_TOKEN (STR_AGENT_STOPPED))
+      );
   }
 
   AutoSaveSessionIfNeeded (Ctx);
