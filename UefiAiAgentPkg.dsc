@@ -52,6 +52,7 @@
   SafeIntLib|MdePkg/Library/BaseSafeIntLib/BaseSafeIntLib.inf
   ReportStatusCodeLib|MdePkg/Library/BaseReportStatusCodeLibNull/BaseReportStatusCodeLibNull.inf
   Lua54Lib|UefiAiAgentPkg/Library/Lua54Lib/Lua54Lib.inf
+  TccLib|UefiAiAgentPkg/Library/TccLib/TccLib.inf
   !include NetworkPkg/NetworkLibs.dsc.inc
 
 [PcdsFixedAtBuild]

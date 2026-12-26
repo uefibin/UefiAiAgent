@@ -41,6 +41,7 @@
   Tools/ToolCpu.c
   Tools/ToolStorage.c
   Tools/ToolLua.c
+  Tools/ToolTcc.c
 
 [Sources.X64]
   Tools/X64/SafeHwAccess.nasm
@@ -68,6 +69,7 @@
   NetLib
   IoLib
   Lua54Lib
+  TccLib
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid                ## SOMETIMES_CONSUMES

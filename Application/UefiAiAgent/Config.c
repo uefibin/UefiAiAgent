@@ -465,7 +465,9 @@ AgentConfigInitDefaults (
     "Block I/O disks, raw LBA & NVMe/ATA SMART (disk_list/disk_read_lba/storage_smart), "
     "multi-volume files (fs_list/fs_read/fs_write), NVRAM & Boot Manager (nvram_list/nvram_get/nvram_set/boot_list/boot_set/set_boot_next), "
     "HII/BIOS Setup IFR & ConfigRouting (hii_list/hii_get/hii_set), network status, power control, "
-    "embedded Lua 5.4 scripting (lua_exec with uefi/mem/hw/fs/disk/efi/gop native binary APIs -- prefer read_only=true for inspections and binary parsing, read_only=false for writes or launching .efi images), and task/memory tools (plan_update/memory_save). "
+    "embedded Lua 5.4 scripting (lua_exec with uefi/mem/hw/fs/disk/efi/gop native binary APIs -- prefer read_only=true for inspections and binary parsing, read_only=false for writes or launching .efi images), "
+    "embedded TinyCC X64 C-to-EFI compiler (c_compile with built-in <uefi.h>, auto EfiMain/efi_main/main CRT, optional run=true in-memory execution with ConOut capture) and native image runner (efi_run), "
+    "and task/memory tools (plan_update/memory_save). "
     "Always verify facts with tools instead of guessing. Never repeat an identical failing tool call. Be concise and structured."
     );
   UnicodeSPrint (Config->CaCertPath, sizeof (Config->CaCertPath), L"\\EFI\\AiAgent\\cacerts.esl");

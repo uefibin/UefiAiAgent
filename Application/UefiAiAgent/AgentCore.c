@@ -1157,6 +1157,9 @@ HandleSlashCommand (
       "/run <tool> [json]  Execute a UEFI tool locally\n"
       "/lua <code>         Execute an embedded Lua 5.4 script\n"
       "/luafile <path> [args...]  Execute a Lua script file from ESP\n"
+      "/cc <src.c> [out.efi]      Compile C to PE32+ .efi with TinyCC\n"
+      "/crun <src.c|code>         Compile & run C in memory (ConOut capture)\n"
+      "/efirun <path.efi> [args]  Run .efi image via LoadImage/StartImage\n"
       "/raw / /theme / /auto  Toggle JSON view, Dark theme, or Auto-run\n"
       "/lang [zh-CN|en-US|auto|list]  Switch UI language via EDK II HII (.uni)\n"
       "/export [path]      Export chat log to ESP Markdown\n"
@@ -2566,6 +2569,157 @@ HandleSlashCommand (
     if (!EFI_ERROR (AgentStrBufInit (&Out, 512))) {
       AgentToolsExecute ("lua_exec", JsonArg.Data, &Out);
       AppendToolResultToUi ("RESULT lua_exec", "lua_exec", Out.Data);
+      AgentStrBufFree (&Out);
+    }
+
+    AgentStrBufFree (&JsonArg);
+    AgentUiSetActiveTool (NULL);
+    AgentUiSetStatus ("READY", FALSE);
+    return;
+  }
+
+  if ((AgentAsciiStrniCmp (CmdLine, "/cc ", 4) == 0) ||
+      (AgentAsciiStriCmp (CmdLine, "/cc") == 0))
+  {
+    CONST CHAR8   *P = CmdLine + 3;
+    CHAR8         SrcPath[260];
+    CHAR8         OutPath[260];
+    UINTN         SLen = 0;
+    UINTN         OLen = 0;
+    AGENT_STRBUF  JsonArg;
+    AGENT_STRBUF  Out;
+
+    while ((*P == ' ') || (*P == '\t')) P++;
+    while ((*P != '\0') && (*P != ' ') && (*P != '\t') && (SLen + 1 < sizeof (SrcPath))) {
+      SrcPath[SLen++] = *P++;
+    }
+    SrcPath[SLen] = '\0';
+
+    while ((*P == ' ') || (*P == '\t')) P++;
+    while ((*P != '\0') && (*P != ' ') && (*P != '\t') && (OLen + 1 < sizeof (OutPath))) {
+      OutPath[OLen++] = *P++;
+    }
+    OutPath[OLen] = '\0';
+
+    if (SrcPath[0] == '\0') {
+      AgentUiAppendMessage (MSG_ERROR, "USAGE", "Usage: /cc <source.c> [output.efi]");
+      return;
+    }
+
+    if (EFI_ERROR (AgentStrBufInit (&JsonArg, 512))) {
+      return;
+    }
+
+    AgentStrBufAppend (&JsonArg, "{\"source_path\":");
+    JsonEscapeAppend (&JsonArg, SrcPath);
+    if (OutPath[0] != '\0') {
+      AgentStrBufAppend (&JsonArg, ",\"output_path\":");
+      JsonEscapeAppend (&JsonArg, OutPath);
+    }
+    AgentStrBufAppend (&JsonArg, "}");
+
+    AgentUiSetActiveTool ("c_compile");
+    AgentUiSetStatus ("Compiling C (TinyCC)...", TRUE);
+    AgentUiRender ();
+
+    if (!EFI_ERROR (AgentStrBufInit (&Out, 512))) {
+      AgentToolsExecute ("c_compile", JsonArg.Data, &Out);
+      AppendToolResultToUi ("RESULT c_compile", "c_compile", Out.Data);
+      AgentStrBufFree (&Out);
+    }
+
+    AgentStrBufFree (&JsonArg);
+    AgentUiSetActiveTool (NULL);
+    AgentUiSetStatus ("READY", FALSE);
+    return;
+  }
+
+  if ((AgentAsciiStrniCmp (CmdLine, "/crun ", 6) == 0) ||
+      (AgentAsciiStriCmp (CmdLine, "/crun") == 0))
+  {
+    CONST CHAR8   *P = CmdLine + 5;
+    UINTN         Len;
+    BOOLEAN       IsPath = FALSE;
+    AGENT_STRBUF  JsonArg;
+    AGENT_STRBUF  Out;
+
+    while ((*P == ' ') || (*P == '\t')) P++;
+    if (*P == '\0') {
+      AgentUiAppendMessage (MSG_ERROR, "USAGE", "Usage: /crun <source.c | inline_c_code>");
+      return;
+    }
+
+    Len = AsciiStrLen (P);
+    if (((*P == '\\') || (*P == '/') || (AgentAsciiStrniCmp (P, "fs", 2) == 0)) ||
+        ((Len >= 2) && (AgentAsciiStriCmp (P + Len - 2, ".c") == 0) && (AgentAsciiStrStr (P, "{") == NULL)))
+    {
+      IsPath = TRUE;
+    }
+
+    if (EFI_ERROR (AgentStrBufInit (&JsonArg, Len + 128))) {
+      return;
+    }
+
+    AgentStrBufAppend (&JsonArg, IsPath ? "{\"source_path\":" : "{\"code\":");
+    JsonEscapeAppend (&JsonArg, P);
+    AgentStrBufAppend (&JsonArg, ",\"run\":true}");
+
+    AgentUiSetActiveTool ("c_compile");
+    AgentUiSetStatus ("Compiling & running C...", TRUE);
+    AgentUiRender ();
+
+    if (!EFI_ERROR (AgentStrBufInit (&Out, 512))) {
+      AgentToolsExecute ("c_compile", JsonArg.Data, &Out);
+      AppendToolResultToUi ("RESULT c_compile", "c_compile", Out.Data);
+      AgentStrBufFree (&Out);
+    }
+
+    AgentStrBufFree (&JsonArg);
+    AgentUiSetActiveTool (NULL);
+    AgentUiSetStatus ("READY", FALSE);
+    return;
+  }
+
+  if ((AgentAsciiStrniCmp (CmdLine, "/efirun ", 8) == 0) ||
+      (AgentAsciiStriCmp (CmdLine, "/efirun") == 0))
+  {
+    CONST CHAR8   *P = CmdLine + 7;
+    CHAR8         EfiPath[260];
+    UINTN         PLen = 0;
+    AGENT_STRBUF  JsonArg;
+    AGENT_STRBUF  Out;
+
+    while ((*P == ' ') || (*P == '\t')) P++;
+    while ((*P != '\0') && (*P != ' ') && (*P != '\t') && (PLen + 1 < sizeof (EfiPath))) {
+      EfiPath[PLen++] = *P++;
+    }
+    EfiPath[PLen] = '\0';
+    while ((*P == ' ') || (*P == '\t')) P++;
+
+    if (EfiPath[0] == '\0') {
+      AgentUiAppendMessage (MSG_ERROR, "USAGE", "Usage: /efirun <path.efi> [args...]");
+      return;
+    }
+
+    if (EFI_ERROR (AgentStrBufInit (&JsonArg, 512))) {
+      return;
+    }
+
+    AgentStrBufAppend (&JsonArg, "{\"path\":");
+    JsonEscapeAppend (&JsonArg, EfiPath);
+    if (*P != '\0') {
+      AgentStrBufAppend (&JsonArg, ",\"args\":");
+      JsonEscapeAppend (&JsonArg, P);
+    }
+    AgentStrBufAppend (&JsonArg, "}");
+
+    AgentUiSetActiveTool ("efi_run");
+    AgentUiSetStatus ("Running EFI image...", TRUE);
+    AgentUiRender ();
+
+    if (!EFI_ERROR (AgentStrBufInit (&Out, 512))) {
+      AgentToolsExecute ("efi_run", JsonArg.Data, &Out);
+      AppendToolResultToUi ("RESULT efi_run", "efi_run", Out.Data);
       AgentStrBufFree (&Out);
     }
 

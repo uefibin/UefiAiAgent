@@ -1,0 +1,40 @@
+## @file
+#  Embedded TinyCC (X86_64 PE32+/UEFI) static compiler library.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = TccLib
+  FILE_GUID                      = 3A8E7D12-5C4B-4F90-9A2E-81C6B4D50298
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 0.9.28-uefi
+  LIBRARY_CLASS                  = TccLib
+
+[Sources]
+  TccCoreUnit.c
+  TccBuiltinHeaders.c
+  TccUefiShim.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  UefiAiAgentPkg/UefiAiAgentPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiLoadedImageProtocolGuid
+
+[Guids]
+  gEfiFileInfoGuid
+
+[BuildOptions]
+  CLANGPDB:*_*_X64_CC_FLAGS = -Wno-everything -fno-builtin-memcpy -fno-builtin-memset -fno-builtin-memmove -fno-builtin-memcmp -I$(WORKSPACE)/UefiAiAgentPkg/Library/TccLib -I$(WORKSPACE)/UefiAiAgentPkg/Library/TccLib/uefi_compat -I$(WORKSPACE)/UefiAiAgentPkg/Library/TccLib/src

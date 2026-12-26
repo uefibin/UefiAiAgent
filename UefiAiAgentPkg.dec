@@ -17,6 +17,7 @@
 
 [LibraryClasses]
   Lua54Lib|Library/Lua54Lib/Lua54Lib.inf
+  TccLib|Library/TccLib/TccLib.inf
 
 [Guids]
   gUefiAiAgentPkgTokenSpaceGuid  = { 0x4b7e91c2, 0x3a8f, 0x4d1e, { 0x89, 0x2c, 0x1a, 0x6f, 0x7b, 0x8c, 0x9d, 0x0e } }

@@ -41,6 +41,8 @@ EFI_STATUS EFIAPI ToolExecSetBootNext (IN CONST JSON_VALUE *Args, OUT AGENT_STRB
 EFI_STATUS EFIAPI ToolExecNetStatus (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecPowerControl (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecLuaExec (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
+EFI_STATUS EFIAPI ToolExecCCompile (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
+EFI_STATUS EFIAPI ToolExecEfiRun (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 
 STATIC
 AGENT_PLAN_STATUS
@@ -399,6 +401,20 @@ STATIC CONST AGENT_TOOL_DEF  mToolTable[] = {
     "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Inline Lua 5.4 source code\"},\"script_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to a .lua script file\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional arguments exposed as global arg table\"},\"read_only\":{\"type\":\"boolean\",\"description\":\"Run in read-only sandbox blocking all write/exec primitives (default false)\"},\"timeout_sec\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (1..120, default 15)\"}},\"required\":[]}",
     TOOL_MUTATING,
     ToolExecLuaExec
+  },
+  {
+    "c_compile",
+    "Compile C source directly inside UEFI into a PE32+ X64 .efi image using embedded TinyCC (zero external toolchain). Built-in headers: <uefi.h>, <stdint.h>, <stddef.h>, <stdbool.h>, <stdarg.h>, <limits.h>, <stdio.h>, <stdlib.h>, <string.h>. Auto CRT wraps EfiMain, efi_main, or main(argc, argv) with printf/malloc/memcpy/UEFI globals (gImageHandle/gST/gBS/gRT) and inline asm helpers (io_in8..32/io_out8..32/rdmsr/wrmsr/rdtsc/cpuid_ex). Omit output_path and set run=false for syntax-check only; set run=true to execute in memory and capture ConOut output.",
+    "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Inline C source code\"},\"source_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to a .c file\"},\"output_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to save compiled .efi\"},\"subsystem\":{\"type\":\"string\",\"enum\":[\"efiapp\",\"efiboot\",\"efiruntime\"]},\"entry\":{\"type\":\"string\",\"description\":\"auto (default), EfiMain, efi_main, main, or custom symbol\"},\"include_dir\":{\"type\":\"string\",\"description\":\"Optional extra include directory\"},\"no_crt\":{\"type\":\"boolean\",\"description\":\"Omit built-in UEFI CRT wrapper\"},\"run\":{\"type\":\"boolean\",\"description\":\"Load and start compiled image in memory and capture ConOut\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments when run=true\"}},\"required\":[]}",
+    TOOL_MUTATING,
+    ToolExecCCompile
+  },
+  {
+    "efi_run",
+    "Load and execute an existing .efi image from ESP/fsN: via LoadImage/StartImage and capture ConOut/StdErr output (zero Shell dependency; requires confirmation).",
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"ESP or fsN: path to .efi image\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments passed in LoadOptions\"}},\"required\":[\"path\"]}",
+    TOOL_HIGH_RISK,
+    ToolExecEfiRun
   },
   {
     "plan_update",

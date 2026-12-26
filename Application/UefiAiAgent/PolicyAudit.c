@@ -275,6 +275,35 @@ ExtractLuaReadOnlyFromArgsJson (
   return Ro;
 }
 
+STATIC
+BOOLEAN
+ExtractCCompileIsPureCheck (
+  IN CONST CHAR8  *ArgsJson
+  )
+{
+  JSON_VALUE   *Root   = NULL;
+  BOOLEAN      RunFlag = FALSE;
+  CONST CHAR8  *OutP;
+  BOOLEAN      Pure    = FALSE;
+
+  if ((ArgsJson == NULL) || (*ArgsJson == '\0')) {
+    return FALSE;
+  }
+
+  if (EFI_ERROR (JsonParse (ArgsJson, AsciiStrLen (ArgsJson), &Root)) || (Root == NULL)) {
+    return FALSE;
+  }
+
+  JsonGetBool (JsonGetObjectField (Root, "run"), &RunFlag);
+  OutP = JsonGetString (JsonGetObjectField (Root, "output_path"));
+  if (!RunFlag && ((OutP == NULL) || (*OutP == '\0'))) {
+    Pure = TRUE;
+  }
+
+  JsonFree (Root);
+  return Pure;
+}
+
 AGENT_POLICY_DECISION
 AgentPolicyEvaluate (
   IN  CONST AGENT_CONFIG    *Config,
@@ -307,6 +336,12 @@ AgentPolicyEvaluate (
   if ((Config != NULL) && Config->ReadOnlyMode && (ToolDef->Safety != TOOL_SAFE_READONLY)) {
     if ((AgentAsciiStriCmp (ToolDef->Name, "lua_exec") == 0) &&
         ExtractLuaReadOnlyFromArgsJson (ArgsJson))
+    {
+      return AGENT_DECISION_ALLOW;
+    }
+
+    if ((AgentAsciiStriCmp (ToolDef->Name, "c_compile") == 0) &&
+        ExtractCCompileIsPureCheck (ArgsJson))
     {
       return AGENT_DECISION_ALLOW;
     }
