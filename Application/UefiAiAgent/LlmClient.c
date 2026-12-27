@@ -1040,6 +1040,10 @@ OnSseHttpChunk (
       if (Acc->RepetitionAborted) {
         return EFI_ABORTED;
       }
+
+      if (Acc->Done) {
+        return EFI_END_OF_FILE;
+      }
     } else if (Ch != '\r') {
       if (Acc->LineBuf.Length < 65536U) {
         AgentStrBufAppendChar (&Acc->LineBuf, Ch);
@@ -1047,7 +1051,11 @@ OnSseHttpChunk (
     }
   }
 
-  return Acc->RepetitionAborted ? EFI_ABORTED : EFI_SUCCESS;
+  if (Acc->RepetitionAborted) {
+    return EFI_ABORTED;
+  }
+
+  return Acc->Done ? EFI_END_OF_FILE : EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -1095,6 +1103,7 @@ AgentLlmChatStream (
   AGENT_HTTP_RESPONSE  HttpRsp;
   SSE_ACCUM            *Sse = NULL;
   BOOLEAN              UseStream;
+  BOOLEAN              FallbackDone = FALSE;
   JSON_VALUE           *Root;
   CONST JSON_VALUE     *ErrObj;
   CONST CHAR8          *ErrMsg;
@@ -1118,6 +1127,7 @@ AgentLlmChatStream (
   Root      = NULL;
   UseStream = (DeltaCb != NULL) && Config->StreamEnabled;
 
+RetryRequest:
   Status = BuildChatRequestJson (Config, History, HistoryCount, AllowTools, UseStream, &ReqJson);
   if (EFI_ERROR (Status)) {
     AsciiSPrint (Result->ErrorMessage, sizeof (Result->ErrorMessage), "Failed to serialize request JSON: %r", Status);
@@ -1172,6 +1182,40 @@ AgentLlmChatStream (
     return EFI_SUCCESS;
   }
 
+  if ((Sse != NULL) && (Sse->LineBuf.Length > 0) && (Sse->LineBuf.Data != NULL)) {
+    ProcessSseLine (Sse, Sse->LineBuf.Data);
+    AgentStrBufClear (&Sse->LineBuf);
+  }
+
+  {
+    BOOLEAN  UserCancelled  = (CancelCb != NULL) && CancelCb (CbContext);
+    BOOLEAN  StreamComplete = (Sse != NULL) && (Sse->Done || (Sse->FinishReason[0] != '\0'));
+    BOOLEAN  ShouldFallback = UseStream &&
+                              !FallbackDone &&
+                              (Sse != NULL) &&
+                              !Sse->RepetitionAborted &&
+                              !UserCancelled &&
+                              (Sse->ContentBuf.Length < 128U) &&
+                              ((EFI_ERROR (Status) && (Status != EFI_ABORTED)) ||
+                               (Sse->SawSseData && !StreamComplete));
+
+    if (ShouldFallback) {
+      FallbackDone = TRUE;
+      if (StageCb != NULL) {
+        StageCb ("Stream interrupted; retrying non-streaming...", CbContext);
+      }
+
+      SseAccumFree (Sse);
+      FreePool (Sse);
+      Sse = NULL;
+      AgentHttpFreeResponse (&HttpRsp);
+      ZeroMem (&HttpRsp, sizeof (HttpRsp));
+      ZeroMem (&ReqJson, sizeof (ReqJson));
+      UseStream = FALSE;
+      goto RetryRequest;
+    }
+  }
+
   if (EFI_ERROR (Status)) {
     if ((Sse != NULL) && (Sse->ContentBuf.Length > 0)) {
       Result->AssistantText = AgentAsciiStrDup (Sse->ContentBuf.Data);
@@ -1194,11 +1238,6 @@ AgentLlmChatStream (
       );
     AgentHttpFreeResponse (&HttpRsp);
     return Status;
-  }
-
-  if ((Sse != NULL) && (Sse->LineBuf.Length > 0) && (Sse->LineBuf.Data != NULL)) {
-    ProcessSseLine (Sse, Sse->LineBuf.Data);
-    AgentStrBufClear (&Sse->LineBuf);
   }
 
   if ((Sse != NULL) && Sse->SawSseData) {

@@ -46,7 +46,7 @@ max_steps = 32
 max_tokens = 32768
 context_kb = 64
 auto_compact = true
-stream = true
+stream = false
 # reasoning_effort = off
 # UI language (RFC 4646 tag in UefiAiAgentStrings.uni): zh-CN | en-US | auto
 # language = zh-CN

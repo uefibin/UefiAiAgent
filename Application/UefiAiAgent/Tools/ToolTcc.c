@@ -284,6 +284,7 @@ RunEfiImageCaptured (
     }
   }
 
+  AgentAuditRecordGeneric ("efi_run_start", (FilePath != NULL) ? FilePath : "<mem>", TRUE);
   {
     UINTN   ExitDataSz = 0;
     CHAR16  *ExitData  = NULL;

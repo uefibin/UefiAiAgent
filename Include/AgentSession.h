@@ -23,6 +23,20 @@ typedef struct {
 } AGENT_SESSION_SLOT_INFO;
 
 EFI_STATUS
+AgentSessionSaveSlotEx (
+  IN  UINTN              Slot,
+  IN  CONST CHAR8        *Model,
+  IN  CONST CHAR8        *CustomTitle OPTIONAL,
+  IN  UINT32             TotalTokens,
+  IN  CONST LLM_MESSAGE  *History,
+  IN  UINTN              HistoryCount,
+  IN  BOOLEAN            WriteNvram,
+  OUT UINTN              *OutBytesWritten OPTIONAL,
+  OUT CHAR8              *OutVarName OPTIONAL,
+  IN  UINTN              OutVarNameSize
+  );
+
+EFI_STATUS
 AgentSessionSaveSlot (
   IN  UINTN              Slot,
   IN  CONST CHAR8        *Model,

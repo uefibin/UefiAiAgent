@@ -10,8 +10,8 @@
 
 - **原生 GOP 图形界面**：抗锯齿中英文字库、EDK II `.uni` + HII 国际化（`更多 → 语言` / `/lang`，支持 `PlatformLang` 自动识别）、升级 `F2` 拼音输入法（DP 分词、整句组词、简拼、MRU 词频记忆与扩展标点）、亮/暗色主题、鼠标与全键盘（`Tab` / `Shift+Tab`）操作，状态栏分辨率一键缩放（100%–300% + GOP 模式切换 + EDID DPI 自适应）。
 - **多模型 AI 对话**：兼容 OpenAI / DeepSeek / Gemini / Ollama 等 OpenAI-compatible 接口；支持流式输出、模型与推理等级（`Off` / `Low` / `Medium` / `High`）切换、上下文自动压缩、NVRAM 会话持久化与 `/resume`。
-- **36 个原生 UEFI / 硬件工具**：覆盖系统信息、SMBIOS / ACPI、PCIe 配置空间、内存 / MMIO / IO / CMOS / CPUID / MSR、磁盘 / LBA / SMART、ESP 文件、NVRAM 变量、启动项、HII 表单、网络与电源控制。
-- **内嵌 Lua 5.4.7 引擎**：不依赖 UEFI Shell，内置 `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` 原生模块。
+- **39 个原生 UEFI / 硬件工具**：覆盖系统信息、SMBIOS / ACPI、PCIe 配置空间、USB 控制器/端口、内存 / MMIO / IO / CMOS / CPUID / MSR、磁盘 / LBA / SMART、ESP 文件、NVRAM 变量、启动项、HII 表单、网络、电源控制及 UEFI 内 C 编译与 `.efi` 执行。
+- **内嵌 Lua 5.4.7 与 TinyCC**：不依赖 UEFI Shell，内置 `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` 原生 Lua 模块，并支持在 UEFI 内直接编译运行 X64 `.efi`（`/cc` / `/crun` / `/efirun`）。
 - **网络与安全**：支持 HTTPS / TLS 证书校验，提供独立网络驱动包（含 Android USB RNDIS / CDC-NCM / CDC-ECM）；支持只读模式、写入确认、回滚备份与 `audit.log` 审计。
 
 <table>
@@ -90,7 +90,7 @@ read_only = false
 
 [agent]
 max_tokens = 32768
-stream = true
+stream = false
 context_kb = 64
 auto_compact = true
 # reasoning_effort = off
@@ -122,6 +122,7 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 | `/model` / `/models` | 查看或切换模型 |
 | `/reasoning [off\|low\|medium\|high]` | 设置模型推理等级 |
 | `/lua <代码>` / `/luafile <路径>` | 执行内嵌 Lua 5.4.7 脚本 |
+| `/cc` / `/crun` / `/efirun` | 使用 TinyCC 编译 C 为 `.efi` 并运行 EFI 镜像 |
 | `/run <工具> [JSON]` | 直接调用原生 UEFI / 硬件工具 |
 | `/resume` / `/compact` | 恢复 NVRAM 历史会话 / 压缩上下文 |
 | `/ro` / `/policy` / `/audit` / `/rollback` | 只读模式、策略、审计日志与回滚 |

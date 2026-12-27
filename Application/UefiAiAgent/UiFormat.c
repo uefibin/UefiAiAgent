@@ -519,6 +519,78 @@ FormatPciScan (
 
 STATIC
 VOID
+FormatUsbList (
+  IN  CONST JSON_VALUE  *Root,
+  OUT AGENT_STRBUF      *Out
+  )
+{
+  INT64             CtrlCnt = 0;
+  INT64             TotalIf = 0;
+  INT64             Matched = 0;
+  CONST JSON_VALUE  *Ctrls;
+  CONST JSON_VALUE  *Devices;
+  UINTN             Idx;
+  UINTN             Cnt;
+  UINTN             Limit;
+
+  JsonGetInt (JsonGetObjectField (Root, "controller_count"), &CtrlCnt);
+  JsonGetInt (JsonGetObjectField (Root, "total_interfaces"), &TotalIf);
+  JsonGetInt (JsonGetObjectField (Root, "matched_interfaces"), &Matched);
+  Ctrls   = JsonGetObjectField (Root, "controllers");
+  Devices = JsonGetObjectField (Root, "devices");
+
+  AgentStrBufAppendFmt (Out, "USB Controllers : %ld\n", CtrlCnt);
+  for (Idx = 0; Idx < JsonArrayLen (Ctrls); Idx++) {
+    CONST JSON_VALUE  *C = JsonArrayGet (Ctrls, Idx);
+    AgentStrBufAppendFmt (
+      Out,
+      "- %a %a (%a:%a) BAR0=%a\n",
+      JsonGetString (JsonGetObjectField (C, "type")) != NULL ? JsonGetString (JsonGetObjectField (C, "type")) : "USB",
+      JsonGetString (JsonGetObjectField (C, "bdf")) != NULL ? JsonGetString (JsonGetObjectField (C, "bdf")) : "?",
+      JsonGetString (JsonGetObjectField (C, "vid")) != NULL ? JsonGetString (JsonGetObjectField (C, "vid")) : "?",
+      JsonGetString (JsonGetObjectField (C, "did")) != NULL ? JsonGetString (JsonGetObjectField (C, "did")) : "?",
+      JsonGetString (JsonGetObjectField (C, "bar0")) != NULL ? JsonGetString (JsonGetObjectField (C, "bar0")) : "0x0"
+      );
+  }
+
+  Cnt = JsonArrayLen (Devices);
+  AgentStrBufAppendFmt (Out, "USB Interfaces  : %ld/%ld\n", Matched, TotalIf);
+  if (Cnt == 0) {
+    AgentStrBufAppend (Out, "No matching USB interfaces found.");
+    return;
+  }
+
+  Limit = (Cnt > 24) ? 24 : Cnt;
+  AgentStrBufAppend (Out, "| Port(1/0) | Chain | VID:PID | Class | If | Ep | Drv |\n");
+  AgentStrBufAppend (Out, "|---|---|---|---|---|---|---|");
+
+  for (Idx = 0; Idx < Limit; Idx++) {
+    CONST JSON_VALUE  *D = JsonArrayGet (Devices, Idx);
+    INT64             P1 = 0, P0 = -1, IfNum = 0, Ep = 0, Drv = 0;
+    JsonGetInt (JsonGetObjectField (D, "root_port_1based"), &P1);
+    JsonGetInt (JsonGetObjectField (D, "root_port_0based"), &P0);
+    JsonGetInt (JsonGetObjectField (D, "if_num"), &IfNum);
+    JsonGetInt (JsonGetObjectField (D, "endpoints"), &Ep);
+    JsonGetInt (JsonGetObjectField (D, "driver_bound"), &Drv);
+
+    AgentStrBufAppendFmt (Out, "\n| %ld/%ld | ", P1, P0);
+    AppendSanitizedCell (Out, JsonGetString (JsonGetObjectField (D, "port_chain")), 24);
+    AgentStrBufAppend (Out, " | ");
+    AppendSanitizedCell (Out, JsonGetString (JsonGetObjectField (D, "vid")), 8);
+    AgentStrBufAppendChar (Out, ':');
+    AppendSanitizedCell (Out, JsonGetString (JsonGetObjectField (D, "pid")), 8);
+    AgentStrBufAppend (Out, " | ");
+    AppendSanitizedCell (Out, JsonGetString (JsonGetObjectField (D, "class_name")), 16);
+    AgentStrBufAppendFmt (Out, " | %ld | %ld | %ld |", IfNum, Ep, Drv);
+  }
+
+  if (Cnt > Limit) {
+    AgentStrBufAppendFmt (Out, "\n... (+%u more interfaces; use /raw for full list)", (UINT32)(Cnt - Limit));
+  }
+}
+
+STATIC
+VOID
 FormatNvramList (
   IN  CONST JSON_VALUE  *Root,
   OUT AGENT_STRBUF      *Out
@@ -967,6 +1039,8 @@ AgentFormatToolResultPretty (
     }
   } else if ((ToolName != NULL) && (AgentAsciiStriCmp (ToolName, "pci_scan") == 0)) {
     FormatPciScan (Root, Out);
+  } else if ((ToolName != NULL) && (AgentAsciiStriCmp (ToolName, "usb_list") == 0)) {
+    FormatUsbList (Root, Out);
   } else if ((ToolName != NULL) && (AgentAsciiStriCmp (ToolName, "nvram_list") == 0)) {
     FormatNvramList (Root, Out);
   } else if ((ToolName != NULL) && (AgentAsciiStriCmp (ToolName, "acpi_list") == 0)) {

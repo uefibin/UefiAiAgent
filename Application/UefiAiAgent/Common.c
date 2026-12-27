@@ -201,13 +201,13 @@ AgentStrBufAppendFmt (
     return EFI_INVALID_PARAMETER;
   }
 
-  Tmp = AllocateZeroPool (1024);
+  Tmp = AllocateZeroPool (4096);
   if (Tmp == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
 
   VA_START (Args, Format);
-  Written = AsciiVSPrint (Tmp, 1024, Format, Args);
+  Written = AsciiVSPrint (Tmp, 4096, Format, Args);
   VA_END (Args);
 
   Written = AgentUtf8SafeTruncLen (Tmp, Written);

@@ -1218,6 +1218,60 @@ IsFuncPtrInImage (
 }
 
 STATIC
+VOID
+LogActiveTcp4States (
+  IN CONST CHAR8  *Tag
+  )
+{
+  EFI_HANDLE                   *Handles = NULL;
+  UINTN                        Count    = 0;
+  UINTN                        Idx;
+  AGENT_STRBUF                 Line;
+  EFI_TCP4_PROTOCOL            *Tcp4;
+  EFI_TCP4_CONNECTION_STATE    State;
+  EFI_STATUS                   St;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiTcp4ProtocolGuid, NULL, &Count, &Handles)) ||
+      (Handles == NULL))
+  {
+    NetDbgLine ("[TCP] %a: active Tcp4 handles=0", (Tag != NULL) ? Tag : "state");
+    return;
+  }
+
+  if (EFI_ERROR (AgentStrBufInit (&Line, 128))) {
+    FreePool (Handles);
+    return;
+  }
+
+  AgentStrBufAppendFmt (&Line, "[TCP] %a: active=%u states=[", (Tag != NULL) ? Tag : "state", (UINT32)Count);
+  for (Idx = 0; (Idx < Count) && (Idx < 8U); Idx++) {
+    Tcp4  = NULL;
+    State = Tcp4StateClosed;
+    if (Idx > 0) {
+      AgentStrBufAppendChar (&Line, ',');
+    }
+
+    if (!EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiTcp4ProtocolGuid, (VOID **)&Tcp4)) &&
+        (Tcp4 != NULL))
+    {
+      St = Tcp4->GetModeData (Tcp4, &State, NULL, NULL, NULL, NULL);
+      if (!EFI_ERROR (St)) {
+        AgentStrBufAppendFmt (&Line, "%u", (UINT32)State);
+      } else {
+        AgentStrBufAppendFmt (&Line, "err:%r", St);
+      }
+    } else {
+      AgentStrBufAppend (&Line, "?");
+    }
+  }
+
+  AgentStrBufAppendChar (&Line, ']');
+  NetDbgLine ("%a", Line.Data);
+  AgentStrBufFree (&Line);
+  FreePool (Handles);
+}
+
+STATIC
 EFI_STATUS
 TrySwapFirmwareHttpDxe (
   IN EFI_HANDLE   CtrlHandle,
@@ -2751,17 +2805,22 @@ AgentHttpPostJsonStream (
       IdentityMode = !EFI_ERROR (HttpGetEntityLength (MsgParser, &ContentLen));
 
       // Feed initial body fragment received alongside the headers.
+      BOOLEAN  StreamEof = FALSE;
       if (RspMsg.BodyLength > 0) {
         Status = HttpParseMessageBody (MsgParser, RspMsg.BodyLength, RxScratch);
-        if (EFI_ERROR (Status)) {
+        if (Status == EFI_END_OF_FILE) {
+          StreamEof = TRUE;
+          Status    = EFI_SUCCESS;
+        } else if (EFI_ERROR (Status)) {
           AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "Body parse error: %r", Status);
           goto Cleanup;
         }
       }
 
       UINTN  ZeroReadCount = 0;
+      UINTN  BodyReads     = 0;
       Received = RspMsg.BodyLength;
-      while (TRUE) {
+      while (!StreamEof) {
         EFI_HTTP_TOKEN  *CurTok;
 
         if (ActiveBodyEvent != NULL) {
@@ -2805,6 +2864,7 @@ AgentHttpPostJsonStream (
         CurTok->Status       = EFI_NOT_READY;
         RspDone              = FALSE;
 
+        BodyReads++;
         Status = Http->Response (Http, CurTok);
         if (EFI_ERROR (Status) && (CancelCb != NULL) && CancelCb (CbContext)) {
           Status = EFI_ABORTED;
@@ -2872,23 +2932,27 @@ AgentHttpPostJsonStream (
                              (!IdentityMode && HttpIsMessageComplete (MsgParser));
           BOOLEAN  HasData = (BodyBuf.Length > 0) || (ParserCtx.StreamedBytes > 0);
           NetDbgLine (
-            "[HTTP] Http->Response(body) -> %r (Attempt=%u BodyLen=%u Streamed=%u)",
+            "[HTTP] Http->Response(body) -> %r (Attempt=%u Reads=%u BodyLen=%u Streamed=%u)",
             Status,
             (UINT32)Attempt,
+            (UINT32)BodyReads,
             (UINT32)BodyBuf.Length,
             (UINT32)ParserCtx.StreamedBytes
             );
-          if ((Status == EFI_ACCESS_DENIED) && !UsingEspHttpDxe && !mHttpDxeSwapped) {
-            if ((ParserCtx.StreamedBytes == 0) && (Attempt + 1 < 4)) {
-              NeedRetryAttempt    = TRUE;
-              SwapHttpBeforeRetry = TRUE;
-              SwapHttpReason      = "Firmware HttpDxe Access Denied on Response(body)";
-              AttemptErrStatus    = Status;
-              break;
-            }
+          if (Status == EFI_ACCESS_DENIED) {
+            LogActiveTcp4States ("body Access Denied");
+            if (!UsingEspHttpDxe && !mHttpDxeSwapped) {
+              if ((ParserCtx.StreamedBytes == 0) && (Attempt + 1 < 4)) {
+                NeedRetryAttempt    = TRUE;
+                SwapHttpBeforeRetry = TRUE;
+                SwapHttpReason      = "Firmware HttpDxe Access Denied on Response(body)";
+                AttemptErrStatus    = Status;
+                break;
+              }
 
-            SwapHttpAfterCleanup = TRUE;
-            NetDbgLine ("[HTTP] Firmware HttpDxe Access Denied mid-stream -> scheduling swap to ESP HttpDxe.efi");
+              SwapHttpAfterCleanup = TRUE;
+              NetDbgLine ("[HTTP] Firmware HttpDxe Access Denied mid-stream -> scheduling swap to ESP HttpDxe.efi");
+            }
           }
 
           if (((ParserCtx.StreamedBytes == 0) ||
@@ -3025,6 +3089,17 @@ AgentHttpPostJsonStream (
         ZeroReadCount = 0;
         Received += RspMsg.BodyLength;
         Status    = HttpParseMessageBody (MsgParser, RspMsg.BodyLength, RxScratch);
+        if (Status == EFI_END_OF_FILE) {
+          Status = EFI_SUCCESS;
+          NetDbgLine (
+            "[HTTP] SSE stream completed cleanly on [DONE] (Reads=%u BodyLen=%u Streamed=%u)",
+            (UINT32)BodyReads,
+            (UINT32)BodyBuf.Length,
+            (UINT32)ParserCtx.StreamedBytes
+            );
+          break;
+        }
+
         if (EFI_ERROR (Status)) {
           if (Status == EFI_ABORTED) {
             AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "Stream aborted by callback");
@@ -3034,6 +3109,9 @@ AgentHttpPostJsonStream (
 
           goto Cleanup;
         }
+
+        // Service queued TCP/USB-RNDIS packets right after UI streaming callback returns.
+        Http->Poll (Http);
       }
 
       if (ActiveBodyEvent != NULL) {

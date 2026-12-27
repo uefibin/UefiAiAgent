@@ -101,6 +101,11 @@ AgentUiCollapseLastByRole (
   IN UINTN           MinLines
   );
 
+BOOLEAN
+AgentUiIsLastRoleCollapsed (
+  IN AGENT_MSG_ROLE  Role
+  );
+
 VOID
 AgentUiSearchMessages (
   IN  CONST CHAR8   *Keyword OPTIONAL,

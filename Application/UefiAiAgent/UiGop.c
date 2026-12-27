@@ -2590,7 +2590,7 @@ RenderSidebar (
   UiFillRoundedRectAA (Canvas, 14, 13, 16, 16, 4, Theme->TextPrimary);
   UiFillCircleAA (Canvas, 22, 21, 3, Theme->BgSidebar);
   UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, 37, 13, "UEFI Agent", InnerW - 44, Theme->TextPrimary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 42, 14, "v2.1", 34, Theme->TextMuted);
+  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 42, 14, "v2.2", 34, Theme->TextMuted);
 
   // "+ New chat" CTA
   Y = 44;
@@ -6538,6 +6538,27 @@ AgentUiCollapseLastByRole (
   }
 }
 
+BOOLEAN
+AgentUiIsLastRoleCollapsed (
+  IN AGENT_MSG_ROLE  Role
+  )
+{
+  UINTN  Step;
+
+  for (Step = 0; (Step < 2U) && (Step < mUi.MessageCount); Step++) {
+    UI_MESSAGE  *M = &mUi.Messages[mUi.MessageCount - 1U - Step];
+    if (M->Role == Role) {
+      return M->Collapsed;
+    }
+
+    if ((M->Role != MSG_REASONING) && (M->Role != MSG_AI)) {
+      break;
+    }
+  }
+
+  return FALSE;
+}
+
 VOID
 AgentUiSearchMessages (
   IN  CONST CHAR8   *Keyword OPTIONAL,
@@ -6900,7 +6921,7 @@ RenderInfoModal (
 
     UiFillRoundedRectAA (Canvas, DlgX + 20, Y + 2, 26, 26, 7, Theme->TextPrimary);
     UiFillCircleAA (Canvas, DlgX + 33, Y + 15, 5, Theme->BgMain);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.1", DlgW - 76, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.2", DlgW - 76, Theme->TextPrimary);
     Y += 38;
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_DESC1)), DlgW - 40, Theme->TextSecondary);
     Y += 20;
@@ -9325,7 +9346,14 @@ AgentUiExportChatMarkdown (
 
   AgentStrBufAppend (&Md, "# UEFI AI Agent Session Log\n\n");
   for (Idx = 0; Idx < mUi.MessageCount; Idx++) {
-    AgentStrBufAppendFmt (&Md, "## %a\n\n%a\n\n", mUi.Messages[Idx].Title, mUi.Messages[Idx].Text);
+    AgentStrBufAppend (&Md, "## ");
+    AgentStrBufAppend (&Md, mUi.Messages[Idx].Title);
+    AgentStrBufAppend (&Md, "\n\n");
+    if (mUi.Messages[Idx].Text != NULL) {
+      AgentStrBufAppend (&Md, mUi.Messages[Idx].Text);
+    }
+
+    AgentStrBufAppend (&Md, "\n\n");
   }
 
   Status = AgentWriteFileToEsp (Path, Md.Data, Md.Length);

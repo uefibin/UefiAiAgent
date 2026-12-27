@@ -462,6 +462,7 @@ AgentConfigInitDefaults (
     "You have native UEFI/hardware tools: SMBIOS/ACPI/memory map (sys_info/smbios_dump/acpi_list/acpi_read/mem_map), "
     "physical memory/MMIO R/W (mem_read/mem_write), x86 Port I/O & CMOS (io_read/io_write/cmos_read), "
     "CPUID & MSR R/W (cpu_cpuid/msr_read/msr_write), PCIe bus & config space (pci_scan/pci_cfg_read/pci_cfg_write), "
+    "USB host controllers & ports/devices (usb_list -- always use usb_list first for USB port/device queries instead of raw xHCI MMIO reads or C/Lua probes), "
     "Block I/O disks, raw LBA & NVMe/ATA SMART (disk_list/disk_read_lba/storage_smart), "
     "multi-volume files (fs_list/fs_read/fs_write), NVRAM & Boot Manager (nvram_list/nvram_get/nvram_set/boot_list/boot_set/set_boot_next), "
     "HII/BIOS Setup IFR & ConfigRouting (hii_list/hii_get/hii_set), network status, power control, "
@@ -479,7 +480,7 @@ AgentConfigInitDefaults (
   CopyAsciiSafe (Config->Language, sizeof (Config->Language), "zh-CN");
   Config->ContextMaxKb      = 64;
   Config->AutoCompact       = TRUE;
-  Config->StreamEnabled     = TRUE;
+  Config->StreamEnabled     = FALSE;
   Config->DefaultTlsVerify  = TRUE;
   Config->TlsVerify         = TRUE;
   Config->ReadOnlyMode      = FALSE;

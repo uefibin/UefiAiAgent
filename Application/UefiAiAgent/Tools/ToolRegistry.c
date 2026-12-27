@@ -15,6 +15,7 @@ EFI_STATUS EFIAPI ToolExecAcpiRead (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF 
 EFI_STATUS EFIAPI ToolExecPciScan (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecPciCfgRead (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecPciCfgWrite (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
+EFI_STATUS EFIAPI ToolExecUsbList (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecMemRead (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecMemWrite (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecIoRead (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
@@ -277,6 +278,13 @@ STATIC CONST AGENT_TOOL_DEF  mToolTable[] = {
     ToolExecPciCfgWrite
   },
   {
+    "usb_list",
+    "Safely list USB host controllers (xHCI/EHCI/OHCI/UHCI) and all enumerated USB devices/interfaces with VID:PID, class, 0-based/1-based port numbers, and port chains using cached descriptors only (zero bus traffic, never hangs). Use this first for any USB port/device query.",
+    "{\"type\":\"object\",\"properties\":{\"port\":{\"type\":\"integer\",\"description\":\"Optional root port number filter (matches both 1-based xHCI port and 0-based UEFI ParentPortNumber)\"}},\"required\":[]}",
+    TOOL_SAFE_READONLY,
+    ToolExecUsbList
+  },
+  {
     "disk_list",
     "Enumerate Block I/O disks and partitions with size, block size, and device path.",
     "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
@@ -404,7 +412,7 @@ STATIC CONST AGENT_TOOL_DEF  mToolTable[] = {
   },
   {
     "c_compile",
-    "Compile C source directly inside UEFI into a PE32+ X64 .efi image using embedded TinyCC (zero external toolchain). Built-in headers: <uefi.h>, <stdint.h>, <stddef.h>, <stdbool.h>, <stdarg.h>, <limits.h>, <stdio.h>, <stdlib.h>, <string.h>. Auto CRT wraps EfiMain, efi_main, or main(argc, argv) with printf/malloc/memcpy/UEFI globals (gImageHandle/gST/gBS/gRT) and inline asm helpers (io_in8..32/io_out8..32/rdmsr/wrmsr/rdtsc/cpuid_ex). Omit output_path and set run=false for syntax-check only; set run=true to execute in memory and capture ConOut output.",
+    "Compile C source directly inside UEFI into a PE32+ X64 .efi image using embedded TinyCC (zero external toolchain). Built-in headers: <uefi.h>, <stdint.h>, <stddef.h>, <stdbool.h>, <stdarg.h>, <limits.h>, <stdio.h>, <stdlib.h>, <string.h>. Auto CRT wraps EfiMain, efi_main, or main(argc, argv) with printf/malloc/memcpy/UEFI globals (gImageHandle/gST/gBS/gRT) and inline asm helpers (io_in8..32/io_out8..32/rdmsr/wrmsr/rdtsc/cpuid_ex). Omit output_path and set run=false for syntax-check only; set run=true to execute in memory and capture ConOut output. Avoid compiling raw hardware/USB probes when a safe built-in tool (usb_list/pci_scan/mem_read) already covers the task.",
     "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Inline C source code\"},\"source_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to a .c file\"},\"output_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to save compiled .efi\"},\"subsystem\":{\"type\":\"string\",\"enum\":[\"efiapp\",\"efiboot\",\"efiruntime\"]},\"entry\":{\"type\":\"string\",\"description\":\"auto (default), EfiMain, efi_main, main, or custom symbol\"},\"include_dir\":{\"type\":\"string\",\"description\":\"Optional extra include directory\"},\"no_crt\":{\"type\":\"boolean\",\"description\":\"Omit built-in UEFI CRT wrapper\"},\"run\":{\"type\":\"boolean\",\"description\":\"Load and start compiled image in memory and capture ConOut\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments when run=true\"}},\"required\":[]}",
     TOOL_MUTATING,
     ToolExecCCompile

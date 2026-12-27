@@ -10,8 +10,8 @@ Native Pre-OS AI hardware diagnostics and firmware debugging assistant built wit
 
 - **Native GOP GUI**: Anti-aliased CJK/Latin font pack, EDK II `.uni` + HII i18n (**More → Language** / `/lang`, auto-matches UEFI `PlatformLang`), upgraded `F2` Pinyin IME (DP syllable segmentation, whole-sentence composition, initial-letter shorthand, MRU learning, and extended punctuation), Light/Dark themes, full mouse & keyboard navigation (`Tab` / `Shift+Tab`), and clickable status-bar display scaling (100%–300% + GOP mode switching + EDID DPI auto-scaling).
 - **Multi-Model AI Chat**: Works with OpenAI-compatible APIs (OpenAI / DeepSeek / Gemini / Ollama, etc.); supports SSE streaming, model & reasoning effort (`Off` / `Low` / `Medium` / `High`) switching, automatic context compaction, and NVRAM session persistence with `/resume`.
-- **36 Native UEFI / Hardware Tools**: Covers system info, SMBIOS / ACPI, PCIe config space, memory / MMIO / IO / CMOS / CPUID / MSR, disks / raw LBA / SMART, ESP files, NVRAM variables, boot entries, HII forms, network status, and power control.
-- **Embedded Lua 5.4.7 Engine**: No UEFI Shell required; built-in native `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` modules.
+- **39 Native UEFI / Hardware Tools**: Covers system info, SMBIOS / ACPI, PCIe config space, USB controllers/ports, memory / MMIO / IO / CMOS / CPUID / MSR, disks / raw LBA / SMART, ESP files, NVRAM variables, boot entries, HII forms, network status, power control, and in-UEFI C compilation / `.efi` execution.
+- **Embedded Lua 5.4.7 & TinyCC**: No UEFI Shell required; built-in native `uefi` / `mem` / `hw` / `fs` / `disk` / `efi` / `gop` Lua modules plus an X64 C-to-EFI compiler and runner (`/cc`, `/crun`, `/efirun`).
 - **Networking & Safety**: HTTPS / TLS certificate verification with a standalone network driver bundle (including Android USB RNDIS / CDC-NCM / CDC-ECM); supports read-only mode, write confirmation gate, rollback backups, and `audit.log` auditing.
 
 <table>
@@ -90,7 +90,7 @@ read_only = false
 
 [agent]
 max_tokens = 32768
-stream = true
+stream = false
 context_kb = 64
 auto_compact = true
 # reasoning_effort = off
@@ -122,6 +122,7 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 | `/model` / `/models` | List or switch the active model |
 | `/reasoning [off\|low\|medium\|high]` | Set model reasoning effort |
 | `/lua <code>` / `/luafile <path>` | Execute an embedded Lua 5.4.7 script |
+| `/cc` / `/crun` / `/efirun` | Compile C to `.efi` (TinyCC) and run EFI images |
 | `/run <tool> [JSON]` | Invoke a native UEFI / hardware tool directly |
 | `/resume` / `/compact` | Restore NVRAM sessions / compact context |
 | `/ro` / `/policy` / `/audit` / `/rollback` | Read-only mode, policy, audit log, and rollback |

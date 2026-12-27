@@ -50,32 +50,70 @@ ComputeToolCallHash (
 }
 
 STATIC
+VOID
+ClearLoopGuardOtherHashes (
+  IN OUT AGENT_CORE_CTX  *Ctx,
+  IN     UINT64          KeepHash
+  )
+{
+  AGENT_CALL_RECORD  Kept[AGENT_LOOP_RING_SIZE];
+  UINTN              KeptCnt = 0;
+  UINTN              Step;
+
+  ZeroMem (Kept, sizeof (Kept));
+  for (Step = Ctx->RecentCallCount; Step > 0; Step--) {
+    UINTN  Idx = (Ctx->RecentCallWrite + AGENT_LOOP_RING_SIZE - Step) % AGENT_LOOP_RING_SIZE;
+    if (Ctx->RecentCalls[Idx].Hash == KeepHash) {
+      Kept[KeptCnt++] = Ctx->RecentCalls[Idx];
+    }
+  }
+
+  ZeroMem (Ctx->RecentCalls, sizeof (Ctx->RecentCalls));
+  if (KeptCnt > 0) {
+    CopyMem (Ctx->RecentCalls, Kept, KeptCnt * sizeof (AGENT_CALL_RECORD));
+  }
+
+  Ctx->RecentCallCount = KeptCnt;
+  Ctx->RecentCallWrite = KeptCnt % AGENT_LOOP_RING_SIZE;
+}
+
+STATIC
 BOOLEAN
 CheckAndRecordLoopGuard (
   IN OUT AGENT_CORE_CTX  *Ctx,
   IN     CONST CHAR8     *ToolName,
   IN     CONST CHAR8     *ArgsJson,
   IN     BOOLEAN         RecordNow,
-  IN     BOOLEAN         HadError
+  IN     BOOLEAN         HadError,
+  IN     BOOLEAN         MutatedState
   )
 {
   UINT64  H = ComputeToolCallHash (ToolName, ArgsJson);
-  UINTN   Matches = 0;
-  UINTN   Consecutive = 0;
+  UINTN   MatchesAny = 0;
+  UINTN   ConsecAny  = 0;
+  UINTN   ConsecErr  = 0;
   UINTN   Step;
 
   if (!RecordNow) {
     for (Step = 0; Step < Ctx->RecentCallCount; Step++) {
       UINTN  Idx = (Ctx->RecentCallWrite + AGENT_LOOP_RING_SIZE - 1U - Step) % AGENT_LOOP_RING_SIZE;
       if (Ctx->RecentCalls[Idx].Hash == H) {
-        Matches++;
-        if (Step == Consecutive) {
-          Consecutive++;
+        MatchesAny++;
+        if (Step == ConsecAny) {
+          ConsecAny++;
+        }
+
+        if ((Step == ConsecErr) && Ctx->RecentCalls[Idx].HadError) {
+          ConsecErr++;
         }
       }
     }
 
-    return (Consecutive >= 2U) || (Matches >= 3U);
+    return (ConsecErr >= 2U) || (ConsecAny >= 3U) || (MatchesAny >= 5U);
+  }
+
+  if (MutatedState && !HadError) {
+    ClearLoopGuardOtherHashes (Ctx, H);
   }
 
   Ctx->RecentCalls[Ctx->RecentCallWrite].Hash     = H;
@@ -256,6 +294,23 @@ OnLlmStreamDelta (
   }
 
   if (IsReasoning) {
+    if (!FirstChunk && AgentUiIsLastRoleCollapsed (MSG_REASONING)) {
+      if (TimerElapsed) {
+        CHAR8  StatusBuf[64];
+        AsciiSPrint (StatusBuf, sizeof (StatusBuf), "Thinking... (%u B)", (UINT32)CurLen);
+        AgentUiSetStatus (StatusBuf, TRUE);
+        S->LastReasonLen = CurLen;
+        if (S->RenderTimer != NULL) {
+          gBS->SetTimer (S->RenderTimer, TimerRelative, 5000000ULL); /* 500ms while collapsed */
+          S->RenderTimerArmed = TRUE;
+        }
+
+        AgentUiRender ();
+      }
+
+      return;
+    }
+
     if (FirstChunk || TimerElapsed) {
       AgentUiUpdateLastMessage (MSG_REASONING, "THINKING", FullTextSoFar);
       S->ReasonStarted = TRUE;
@@ -273,7 +328,7 @@ OnLlmStreamDelta (
 
   if (ShouldDraw) {
     if (S->RenderTimer != NULL) {
-      gBS->SetTimer (S->RenderTimer, TimerRelative, 1500000ULL); /* 150ms throttle */
+      gBS->SetTimer (S->RenderTimer, TimerRelative, 2500000ULL); /* 250ms throttle */
       S->RenderTimerArmed = TRUE;
     }
 
@@ -596,26 +651,37 @@ SyncSessionsToUi (
 
 STATIC
 VOID
-AutoSaveSessionIfNeeded (
-  IN CONST AGENT_CORE_CTX  *Ctx
+SaveSessionCheckpoint (
+  IN CONST AGENT_CORE_CTX  *Ctx,
+  IN BOOLEAN               SyncNvram
   )
 {
   if ((Ctx == NULL) || (Ctx->HistoryCount <= 1)) {
     return;
   }
 
-  (VOID)AgentSessionSaveSlot (
+  (VOID)AgentSessionSaveSlotEx (
           Ctx->ActiveSessionSlot,
           Ctx->Config.Model,
           (Ctx->CustomSessionTitle[0] != '\0') ? Ctx->CustomSessionTitle : NULL,
           (UINT32)((Ctx->SessionTotalTokens > MAX_UINT32) ? MAX_UINT32 : Ctx->SessionTotalTokens),
           Ctx->History,
           Ctx->HistoryCount,
+          SyncNvram,
           NULL,
           NULL,
           0
           );
   SyncSessionsToUi (Ctx);
+}
+
+STATIC
+VOID
+AutoSaveSessionIfNeeded (
+  IN CONST AGENT_CORE_CTX  *Ctx
+  )
+{
+  SaveSessionCheckpoint (Ctx, TRUE);
 }
 
 STATIC
@@ -2800,6 +2866,8 @@ AgentCoreProcessInput (
   AGENT_STRBUF          ToolOut;
   CHAR8                 TitleBuf[96];
   BOOLEAN               StoppedByUser = FALSE;
+  UINT32                ConsecLoopGuards = 0;
+  BOOLEAN               LoopBreakerTripped = FALSE;
 
   if ((Ctx == NULL) || (UserInput == NULL) || (*UserInput == '\0')) {
     return;
@@ -2816,6 +2884,7 @@ AgentCoreProcessInput (
   ZeroMem (Ctx->RecentCalls, sizeof (Ctx->RecentCalls));
   AgentUiAppendMessage (MSG_USER, "YOU", UserInput);
   AppendHistoryMessage (Ctx, LLM_ROLE_USER, UserInput, NULL, NULL, NULL, 0);
+  SaveSessionCheckpoint (Ctx, TRUE);
 
   if (Ctx->Config.ApiKey[0] == '\0') {
     BOOLEAN  IsLocal = (AgentAsciiStriStr (Ctx->Config.ApiUrl, "10.0.2.2") != NULL) ||
@@ -2952,6 +3021,7 @@ AgentCoreProcessInput (
       LlmRes.ToolCalls,
       LlmRes.ToolCallCount
       );
+    SaveSessionCheckpoint (Ctx, FALSE);
 
     for (Idx = 0; Idx < LlmRes.ToolCallCount; Idx++) {
       LLM_TOOL_CALL  *Tc = &LlmRes.ToolCalls[Idx];
@@ -2998,14 +3068,24 @@ AgentCoreProcessInput (
       }
 
       if (Def == NULL) {
+        ConsecLoopGuards = 0;
         AgentStrBufAppendFmt (&ToolOut, "{\"error\":\"Unknown tool %a\"}", (Tc->Name != NULL) ? Tc->Name : "");
-      } else if (CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, FALSE, FALSE)) {
-        AgentUiAppendMessage (MSG_SYSTEM, "LOOP GUARD", "Intercepted repeated identical tool call to prevent stalling.");
-        AgentStrBufAppendFmt (
-          &ToolOut,
-          "{\"error\":\"LOOP_GUARD: You repeated identical call %a with the same arguments. Do NOT repeat it again -- vary parameters, try a different tool, or summarize verified findings.\"}",
-          (Tc->Name != NULL) ? Tc->Name : "tool"
-          );
+      } else if (LoopBreakerTripped) {
+        AgentStrBufAppend (&ToolOut, "{\"error\":\"LOOP_GUARD: circuit breaker tripped\"}");
+      } else if (CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, FALSE, FALSE, FALSE)) {
+        ConsecLoopGuards++;
+        if (ConsecLoopGuards >= 3U) {
+          LoopBreakerTripped = TRUE;
+          AgentUiAppendMessage (MSG_SYSTEM, "LOOP GUARD", "Circuit breaker tripped after repeated identical tool calls; summarizing.");
+          AgentStrBufAppend (&ToolOut, "{\"error\":\"LOOP_GUARD: circuit breaker tripped\"}");
+        } else {
+          AgentUiAppendMessage (MSG_SYSTEM, "LOOP GUARD", "Intercepted repeated identical tool call to prevent stalling.");
+          AgentStrBufAppendFmt (
+            &ToolOut,
+            "{\"error\":\"LOOP_GUARD: You repeated identical call %a with the same arguments. Do NOT repeat it again -- vary parameters, try a different tool, or summarize verified findings.\"}",
+            (Tc->Name != NULL) ? Tc->Name : "tool"
+            );
+        }
       } else {
         CHAR8                  PolicyReason[128];
         AGENT_POLICY_DECISION  Decision = AgentPolicyEvaluate (
@@ -3016,6 +3096,7 @@ AgentCoreProcessInput (
                                             PolicyReason,
                                             sizeof (PolicyReason)
                                             );
+        ConsecLoopGuards = 0;
         if (Decision == AGENT_DECISION_DENY) {
           AgentStrBufAppendFmt (&ToolOut, "{\"error\":\"%a\"}", (PolicyReason[0] != '\0') ? PolicyReason : "Blocked by policy");
         } else if ((Decision == AGENT_DECISION_ASK) &&
@@ -3027,9 +3108,10 @@ AgentCoreProcessInput (
         {
           AgentStrBufAppend (&ToolOut, "{\"error\":\"User denied tool execution\"}");
         } else {
-          EFI_STATUS  ExecSt = AgentToolsExecute (Tc->Name, Tc->ArgumentsJson, &ToolOut);
-          BOOLEAN     HadErr = EFI_ERROR (ExecSt) || ((ToolOut.Data != NULL) && (AgentAsciiStrStr (ToolOut.Data, "\"error\":") != NULL));
-          CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, TRUE, HadErr);
+          EFI_STATUS  ExecSt       = AgentToolsExecute (Tc->Name, Tc->ArgumentsJson, &ToolOut);
+          BOOLEAN     HadErr       = EFI_ERROR (ExecSt) || ((ToolOut.Data != NULL) && (AgentAsciiStrStr (ToolOut.Data, "\"error\":") != NULL));
+          BOOLEAN     MutatedState = (Def->Safety != TOOL_SAFE_READONLY);
+          CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, TRUE, HadErr, MutatedState);
           if ((AgentAsciiStriCmp (Tc->Name, "memory_save") == 0) && !HadErr) {
             LoadRulesMemoryAndSkills (Ctx);
             RebuildEffectiveSystemPrompt (Ctx);
@@ -3042,6 +3124,7 @@ AgentCoreProcessInput (
       AsciiSPrint (TitleBuf, sizeof (TitleBuf), "RESULT %a", (Tc->Name != NULL) ? Tc->Name : "?");
       AppendToolResultToUi (TitleBuf, Tc->Name, ToolOut.Data);
       AppendHistoryMessage (Ctx, LLM_ROLE_TOOL, ToolOut.Data, Tc->Id, Tc->Name, NULL, 0);
+      SaveSessionCheckpoint (Ctx, FALSE);
       AgentStrBufFree (&ToolOut);
       AgentUiSetActiveTool (NULL);
     }
@@ -3052,10 +3135,12 @@ AgentCoreProcessInput (
       break;
     }
 
-    if (Step == Ctx->Config.MaxSteps) {
-      CONST CHAR8  *SummaryHint =
-        "Maximum tool-call steps reached. Do NOT invoke any more tools or output XML/DSML tool markup. "
-        "Summarize all verified findings so far clearly for the user.";
+    if (LoopBreakerTripped || (Step == Ctx->Config.MaxSteps)) {
+      CONST CHAR8  *SummaryHint = LoopBreakerTripped
+        ? "Loop guard tripped after repeated identical tool calls. Do NOT invoke tools; "
+          "summarize verified findings so far clearly for the user."
+        : "Maximum tool-call steps reached. Do NOT invoke any more tools or output XML/DSML tool markup. "
+          "Summarize all verified findings so far clearly for the user.";
 
       AgentUiSetStatus ("Summarizing findings...", TRUE);
       AgentUiRender ();
@@ -3115,12 +3200,15 @@ AgentCoreProcessInput (
       } else {
         AgentUiAppendMessage (
           MSG_SYSTEM,
-          "LIMIT",
-          "Reached max_steps limit for this turn. Type 'continue' to keep investigating."
+          LoopBreakerTripped ? "LOOP GUARD" : "LIMIT",
+          LoopBreakerTripped
+            ? "Stopped after repeated identical tool calls."
+            : "Reached max_steps limit for this turn. Type 'continue' to keep investigating."
           );
       }
 
       AgentLlmFreeResult (&LlmRes);
+      break;
     }
   }
 

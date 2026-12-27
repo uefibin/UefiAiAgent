@@ -987,12 +987,14 @@ LuaMemRead (
   IN lua_State  *L
   )
 {
-  UINT64   Addr = LuaCheckUint64 (L, 1);
-  UINT64   Len  = LuaCheckUint64 (L, 2);
-  UINT8    *Buf;
-  UINTN    Off  = 0;
-  UINT32   Vec  = 0;
-  UINT64   Err  = 0;
+  LUA_EXEC_CTX  *Ctx = GetLuaCtx (L);
+  UINT64        Addr = LuaCheckUint64 (L, 1);
+  UINT64        Len  = LuaCheckUint64 (L, 2);
+  UINT8         *Buf;
+  UINTN         Off  = 0;
+  UINTN         Iter = 0;
+  UINT32        Vec  = 0;
+  UINT64        Err  = 0;
 
   if ((Len == 0) || (Len > LUA_MEM_READ_MAX)) {
     return LuaErrFmt (L, "mem.read length must be 1..%u", (UINT32)LUA_MEM_READ_MAX);
@@ -1008,6 +1010,23 @@ LuaMemRead (
     UINT64  Cur = Addr + Off;
     UINT64  Val = 0;
     UINT32  W;
+
+    if ((++Iter & 255U) == 0U) {
+      if ((Ctx != NULL) && (Ctx->WatchdogTimer != NULL) && (gBS->CheckEvent (Ctx->WatchdogTimer) == EFI_SUCCESS)) {
+        Ctx->TimedOut = TRUE;
+        FreePool (Buf);
+        return LuaErrFmt (L, "Lua execution timed out during mem.read (%us limit)", Ctx->TimeoutSec);
+      }
+
+      if (AgentUiPollCancel (NULL)) {
+        if (Ctx != NULL) {
+          Ctx->Cancelled = TRUE;
+        }
+
+        FreePool (Buf);
+        return luaL_error (L, "Lua execution cancelled by user");
+      }
+    }
 
     if ((Rem >= 8) && ((Cur & 7ULL) == 0ULL))      W = 64;
     else if ((Rem >= 4) && ((Cur & 3ULL) == 0ULL)) W = 32;
@@ -1059,13 +1078,15 @@ LuaMemWrite (
   IN lua_State  *L
   )
 {
-  UINT64       Addr = LuaCheckUint64 (L, 1);
-  size_t       Len  = 0;
-  CONST UINT8  *Src = (CONST UINT8 *)luaL_checklstring (L, 2, &Len);
-  UINTN        Off  = 0;
-  UINT32       Vec  = 0;
-  UINT64       Err  = 0;
-  CHAR8        Detail[96];
+  LUA_EXEC_CTX  *Ctx = GetLuaCtx (L);
+  UINT64        Addr = LuaCheckUint64 (L, 1);
+  size_t        Len  = 0;
+  CONST UINT8   *Src = (CONST UINT8 *)luaL_checklstring (L, 2, &Len);
+  UINTN         Off  = 0;
+  UINTN         Iter = 0;
+  UINT32        Vec  = 0;
+  UINT64        Err  = 0;
+  CHAR8         Detail[96];
 
   CheckWritable (L, "mem.write");
   if ((Len == 0) || (Len > LUA_MEM_WRITE_MAX)) {
@@ -1077,6 +1098,21 @@ LuaMemWrite (
     UINT64  Cur = Addr + Off;
     UINT64  Val = 0;
     UINT32  W;
+
+    if ((++Iter & 255U) == 0U) {
+      if ((Ctx != NULL) && (Ctx->WatchdogTimer != NULL) && (gBS->CheckEvent (Ctx->WatchdogTimer) == EFI_SUCCESS)) {
+        Ctx->TimedOut = TRUE;
+        return LuaErrFmt (L, "Lua execution timed out during mem.write (%us limit)", Ctx->TimeoutSec);
+      }
+
+      if (AgentUiPollCancel (NULL)) {
+        if (Ctx != NULL) {
+          Ctx->Cancelled = TRUE;
+        }
+
+        return luaL_error (L, "Lua execution cancelled by user");
+      }
+    }
 
     if ((Rem >= 8) && ((Cur & 7ULL) == 0ULL))      W = 64;
     else if ((Rem >= 4) && ((Cur & 3ULL) == 0ULL)) W = 32;
