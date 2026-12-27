@@ -136,7 +136,7 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 - **Networking & TLS**: Firmware must provide a usable UEFI network stack (or place drivers in `Drivers/`). When `tls_verify = true`, ensure `\EFI\AiAgent\cacerts.esl` is present and the system clock is valid.
 - **Secrets hygiene**: Never commit `agent.ini` or `wifi.ini` containing real API keys or credentials.
 - **Secure Boot**: Self-built `.efi` binaries are unsigned by default; disable Secure Boot or sign with your own keys.
-- **License**: This repository is licensed under `BSD-2-Clause-Patent`; embedded Lua 5.4.7 is licensed under MIT.
+- **License & Third-Party**: This repository (and EDK II / `TlsLibSecLevel2`) is licensed under `BSD-2-Clause-Patent`. Embedded [Lua 5.4.7](Library/Lua54Lib/src) is licensed under MIT, and embedded [TinyCC](Library/TccLib/src) is licensed under `LGPL-2.1-or-later` ([COPYING](Library/TccLib/src/COPYING)). Prebuilt `.efi` binaries statically link TinyCC and are subject to LGPL-2.1 terms for binary redistribution (full source is provided in this repository).
 
 ## Author & License
 

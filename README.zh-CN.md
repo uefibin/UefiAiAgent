@@ -136,7 +136,7 @@ powershell -File HostTools/run_qemu.ps1 -StageOnly
 - **网络与证书**：固件需提供可用 UEFI 网络栈（或放入 `Drivers/`）；开启 `tls_verify = true` 时需确保 `\EFI\AiAgent\cacerts.esl` 存在且系统时间正常。
 - **敏感配置**：切勿将包含真实 `api_key` 的 `agent.ini` 或 `wifi.ini` 提交到仓库。
 - **Secure Boot**：自行编译的 `.efi` 默认未签名，测试需关闭 Secure Boot 或使用自有证书签名。
-- **协议说明**：本仓库主体采用 `BSD-2-Clause-Patent`，内嵌 Lua 5.4.7 遵循 MIT 协议。
+- **协议与第三方组件**：本仓库主体（及 EDK II / `TlsLibSecLevel2`）采用 `BSD-2-Clause-Patent`。内嵌 [Lua 5.4.7](Library/Lua54Lib/src) 遵循 MIT 协议；内嵌 [TinyCC](Library/TccLib/src) 遵循 `LGPL-2.1-or-later`（[COPYING](Library/TccLib/src/COPYING)）。预编译 `.efi` 静态链接了 TinyCC，二进制分发适用 LGPL-2.1 条款（本仓库已提供完整源码）。
 
 ## 作者与协议
 
