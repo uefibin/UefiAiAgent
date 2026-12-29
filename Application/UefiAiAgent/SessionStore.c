@@ -8,6 +8,7 @@
 
 #define SESSION_NV_MAGIC              SIGNATURE_32 ('U', 'A', 'S', '1')
 #define SESSION_NV_VERSION            1U
+#define SESSION_NVRAM_MAX_MIRROR_SLOTS 3U
 #define SESSION_MAX_SLOT_BYTES        16384U
 #define SESSION_ESP_MAX_SLOT_BYTES    (256U * 1024U)
 #define SESSION_MIN_FREE_NVRAM        4096U
@@ -70,7 +71,7 @@ GetSlotEspPath (
 }
 
 STATIC
-VOID
+BOOLEAN
 DeleteSlotEspFile (
   IN UINTN  Slot
   )
@@ -78,21 +79,25 @@ DeleteSlotEspFile (
   EFI_FILE_PROTOCOL  *Root = NULL;
   EFI_FILE_PROTOCOL  *File = NULL;
   CHAR16             EspPath[64];
+  BOOLEAN            Deleted = FALSE;
 
   if (Slot >= AGENT_SESSION_MAX_SLOTS) {
-    return;
+    return FALSE;
   }
 
   GetSlotEspPath (Slot, EspPath, sizeof (EspPath));
   if (EFI_ERROR (AgentOpenEspRoot (&Root)) || (Root == NULL)) {
-    return;
+    return FALSE;
   }
 
   if (!EFI_ERROR (Root->Open (Root, &File, EspPath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) && (File != NULL)) {
-    File->Delete (File);
+    if (!EFI_ERROR (File->Delete (File))) {
+      Deleted = TRUE;
+    }
   }
 
   Root->Close (Root);
+  return Deleted;
 }
 
 STATIC
@@ -500,8 +505,9 @@ AgentSessionSaveSlotEx (
     }
   }
 
-  // Write to NVRAM when requested, or as fallback if ESP write failed.
-  if (WriteNvram || EFI_ERROR (EspStatus)) {
+  // Write to NVRAM when requested (capped to first SESSION_NVRAM_MAX_MIRROR_SLOTS to limit NVRAM wear),
+  // or as fallback if ESP write failed.
+  if ((WriteNvram && (Slot < SESSION_NVRAM_MAX_MIRROR_SLOTS)) || EFI_ERROR (EspStatus)) {
     EFI_STATUS  QSt;
 
     Attrs = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
@@ -542,80 +548,91 @@ AgentSessionSaveSlotEx (
         if (GroupBytes != NULL) FreePool (GroupBytes);
         NvStatus = EFI_OUT_OF_RESOURCES;
       } else {
-        PinCompact = (HistoryCount > 1) &&
-                     (History[1].Role == LLM_ROLE_USER) &&
-                     (History[1].Content != NULL) &&
-                     (AsciiStrnCmp (History[1].Content, SESSION_COMPACT_MARKER, AsciiStrLen (SESSION_COMPACT_MARKER)) == 0);
-        if (PinCompact) {
-          CompactMsgBytes = MeasureMessageSerializedBytes (&History[1]);
-          if (sizeof (SESSION_NV_HEADER) + CompactMsgBytes > Budget) {
-            PinCompact = FALSE;
-          }
-        }
-
-        ScanStart = PinCompact ? 2U : 1U;
-        Idx       = ScanStart;
-        while (Idx < HistoryCount) {
-          UINTN  End   = Idx + 1;
-          UINTN  Bytes = 0;
-          UINTN  M;
-
-          if ((History[Idx].Role == LLM_ROLE_ASSISTANT) && (History[Idx].ToolCallCount > 0)) {
-            while ((End < HistoryCount) && (History[End].Role == LLM_ROLE_TOOL)) {
-              End++;
+        {
+          UINTN  CompactIdx = 0;
+          UINTN  ScanIdx;
+          for (ScanIdx = HistoryCount; ScanIdx > 1; ScanIdx--) {
+            CONST LLM_MESSAGE  *Cm = &History[ScanIdx - 1];
+            if ((Cm->Role == LLM_ROLE_USER) &&
+                (Cm->Content != NULL) &&
+                (AsciiStrnCmp (Cm->Content, SESSION_COMPACT_MARKER, AsciiStrLen (SESSION_COMPACT_MARKER)) == 0))
+            {
+              CompactIdx = ScanIdx - 1;
+              break;
             }
           }
 
-          for (M = Idx; M < End; M++) {
-            Bytes += MeasureMessageSerializedBytes (&History[M]);
+          PinCompact = (CompactIdx >= 1U);
+          if (PinCompact) {
+            CompactMsgBytes = MeasureMessageSerializedBytes (&History[CompactIdx]);
+            if (sizeof (SESSION_NV_HEADER) + CompactMsgBytes > Budget) {
+              PinCompact = FALSE;
+            }
           }
 
-          GroupStart[NumGroups] = Idx;
-          GroupEnd[NumGroups]   = End;
-          GroupBytes[NumGroups] = Bytes;
-          NumGroups++;
-          Idx = End;
-        }
+          ScanStart = PinCompact ? (CompactIdx + 1U) : 1U;
+          Idx       = ScanStart;
+          while (Idx < HistoryCount) {
+            UINTN  End   = Idx + 1;
+            UINTN  Bytes = 0;
+            UINTN  M;
 
-        UsedBytes      = sizeof (SESSION_NV_HEADER) + (PinCompact ? CompactMsgBytes : 0U);
-        FirstKeptGroup = NumGroups;
-        while (FirstKeptGroup > 0) {
-          UINTN  Cand = FirstKeptGroup - 1;
-          if (UsedBytes + GroupBytes[Cand] > Budget) {
-            break;
+            if ((History[Idx].Role == LLM_ROLE_ASSISTANT) && (History[Idx].ToolCallCount > 0)) {
+              while ((End < HistoryCount) && (History[End].Role == LLM_ROLE_TOOL)) {
+                End++;
+              }
+            }
+
+            for (M = Idx; M < End; M++) {
+              Bytes += MeasureMessageSerializedBytes (&History[M]);
+            }
+
+            GroupStart[NumGroups] = Idx;
+            GroupEnd[NumGroups]   = End;
+            GroupBytes[NumGroups] = Bytes;
+            NumGroups++;
+            Idx = End;
           }
 
-          UsedBytes     += GroupBytes[Cand];
-          FirstKeptGroup = Cand;
-        }
+          UsedBytes      = sizeof (SESSION_NV_HEADER) + (PinCompact ? CompactMsgBytes : 0U);
+          FirstKeptGroup = NumGroups;
+          while (FirstKeptGroup > 0) {
+            UINTN  Cand = FirstKeptGroup - 1;
+            if (UsedBytes + GroupBytes[Cand] > Budget) {
+              break;
+            }
 
-        KeepMsgCount = PinCompact ? 1U : 0U;
-        for (Idx = FirstKeptGroup; Idx < NumGroups; Idx++) {
-          KeepMsgCount += (GroupEnd[Idx] - GroupStart[Idx]);
-        }
+            UsedBytes     += GroupBytes[Cand];
+            FirstKeptGroup = Cand;
+          }
 
-        if (KeepMsgCount == 0) {
-          FreePool (GroupStart);
-          FreePool (GroupEnd);
-          FreePool (GroupBytes);
-          NvStatus = EFI_BUFFER_TOO_SMALL;
-        } else {
-          Blob = AllocateZeroPool (UsedBytes);
-          if (Blob == NULL) {
+          KeepMsgCount = PinCompact ? 1U : 0U;
+          for (Idx = FirstKeptGroup; Idx < NumGroups; Idx++) {
+            KeepMsgCount += (GroupEnd[Idx] - GroupStart[Idx]);
+          }
+
+          if (KeepMsgCount == 0) {
             FreePool (GroupStart);
             FreePool (GroupEnd);
             FreePool (GroupBytes);
-            NvStatus = EFI_OUT_OF_RESOURCES;
+            NvStatus = EFI_BUFFER_TOO_SMALL;
           } else {
-            SESSION_NV_HEADER  NvHdr;
-            CopyMem (&NvHdr, &BaseHdr, sizeof (NvHdr));
-            NvHdr.MsgCount = (UINT16)KeepMsgCount;
-            CopyMem (Blob, &NvHdr, sizeof (NvHdr));
-            Offset = sizeof (NvHdr);
+            Blob = AllocateZeroPool (UsedBytes);
+            if (Blob == NULL) {
+              FreePool (GroupStart);
+              FreePool (GroupEnd);
+              FreePool (GroupBytes);
+              NvStatus = EFI_OUT_OF_RESOURCES;
+            } else {
+              SESSION_NV_HEADER  NvHdr;
+              CopyMem (&NvHdr, &BaseHdr, sizeof (NvHdr));
+              NvHdr.MsgCount = (UINT16)KeepMsgCount;
+              CopyMem (Blob, &NvHdr, sizeof (NvHdr));
+              Offset = sizeof (NvHdr);
 
-            if (PinCompact) {
-              AppendSerializedMessage (&History[1], Blob, &Offset);
-            }
+              if (PinCompact) {
+                AppendSerializedMessage (&History[CompactIdx], Blob, &Offset);
+              }
 
             for (Idx = FirstKeptGroup; Idx < NumGroups; Idx++) {
               UINTN  M;
@@ -649,6 +666,7 @@ AgentSessionSaveSlotEx (
               }
             }
           }
+        }
         }
       }
     } else if (NvStatus == EFI_NOT_READY) {
@@ -1071,13 +1089,27 @@ AgentSessionPickNextSlot (
   VOID
   )
 {
-  UINTN  Latest = 0;
+  UINTN                    S;
+  UINTN                    OldestSlot = 0;
+  BOOLEAN                  HasOldest  = FALSE;
+  AGENT_SESSION_SLOT_INFO  Oldest;
 
-  if (AgentSessionFindLatestSlot (&Latest, NULL)) {
-    return (Latest + 1U) % AGENT_SESSION_MAX_SLOTS;
+  ZeroMem (&Oldest, sizeof (Oldest));
+
+  for (S = 0; S < AGENT_SESSION_MAX_SLOTS; S++) {
+    AGENT_SESSION_SLOT_INFO  Cur;
+    if (EFI_ERROR (AgentSessionGetSlotInfo (S, &Cur)) || !Cur.Exists) {
+      return S;
+    }
+
+    if (!HasOldest || (CompareEfiTime (&Cur.Timestamp, &Oldest.Timestamp) < 0)) {
+      CopyMem (&Oldest, &Cur, sizeof (Oldest));
+      OldestSlot = S;
+      HasOldest  = TRUE;
+    }
   }
 
-  return 0;
+  return OldestSlot;
 }
 
 EFI_STATUS
@@ -1085,15 +1117,18 @@ AgentSessionDeleteSlot (
   IN UINTN  Slot
   )
 {
-  CHAR16  VarName[24];
+  CHAR16      VarName[24];
+  BOOLEAN     EspDeleted;
+  EFI_STATUS  NvSt;
 
   if (Slot >= AGENT_SESSION_MAX_SLOTS) {
     return EFI_INVALID_PARAMETER;
   }
 
   GetSlotVarName (Slot, VarName, sizeof (VarName));
-  DeleteSlotEspFile (Slot);
-  return gRT->SetVariable (VarName, &gUefiAiAgentPkgTokenSpaceGuid, 0, 0, NULL);
+  EspDeleted = DeleteSlotEspFile (Slot);
+  NvSt       = gRT->SetVariable (VarName, &gUefiAiAgentPkgTokenSpaceGuid, 0, 0, NULL);
+  return (EspDeleted || !EFI_ERROR (NvSt)) ? EFI_SUCCESS : NvSt;
 }
 
 VOID

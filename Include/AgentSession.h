@@ -1,5 +1,5 @@
 /** @file
-  UEFI NVRAM session persistence (rotating 3-slot storage with space budget).
+  UEFI NVRAM & ESP session persistence (rotating 12-slot storage with NVRAM mirror).
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -9,7 +9,7 @@
 #include "AgentCommon.h"
 #include "AgentLlm.h"
 
-#define AGENT_SESSION_MAX_SLOTS  3U
+#define AGENT_SESSION_MAX_SLOTS  12U
 
 typedef struct {
   BOOLEAN     Exists;

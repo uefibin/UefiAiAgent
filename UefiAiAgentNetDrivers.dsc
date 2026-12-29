@@ -53,7 +53,7 @@
   ReportStatusCodeLib|MdePkg/Library/BaseReportStatusCodeLibNull/BaseReportStatusCodeLibNull.inf
 
 [PcdsFixedAtBuild]
-  gEfiNetworkPkgTokenSpaceGuid.PcdHttpIoTimeout|120000
+  gEfiNetworkPkgTokenSpaceGuid.PcdHttpIoTimeout|300000
   gEfiNetworkPkgTokenSpaceGuid.PcdAllowHttpConnections|TRUE
   gEfiMdeModulePkgTokenSpaceGuid.PcdEnableUsbNetworkRateLimiting|FALSE
 

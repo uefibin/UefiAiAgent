@@ -32,6 +32,16 @@ typedef struct {
 #define TCC_FROM_OUT(P)    CR ((P), TCC_CAP_CTX, ConOut, TCC_CAP_SIG)
 #define TCC_FROM_IN(P)     CR ((P), TCC_CAP_CTX, ConIn, TCC_CAP_SIG)
 
+STATIC AGENT_TCC_STAGE_CB  mTccStageCb = NULL;
+
+VOID
+AgentTccSetStageCallback (
+  IN AGENT_TCC_STAGE_CB  Callback OPTIONAL
+  )
+{
+  mTccStageCb = Callback;
+}
+
 STATIC EFI_STATUS EFIAPI TccCapReset (IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, IN BOOLEAN Ext) {
   TCC_CAP_CTX *C = TCC_FROM_OUT (This);
   (VOID)Ext; C->ModeData.CursorColumn = 0; C->ModeData.CursorRow = 0; return EFI_SUCCESS;
@@ -353,6 +363,10 @@ ToolExecCCompile (
     return AgentStrBufAppend (ResultJson, "{\"status\":\"error\",\"error\":\"Provide 'code' or 'source_path'\"}");
   }
 
+  if (mTccStageCb != NULL) {
+    mTccStageCb ("Compiling C (TinyCC)...");
+  }
+
   Status = AgentTccCompile (&Opts, &Res);
   if (EFI_ERROR (Status) || !Res.Success) {
     AgentAuditRecordGeneric ("c_compile", (Opts.OutputPath != NULL) ? Opts.OutputPath : "<mem>", FALSE);
@@ -380,6 +394,10 @@ ToolExecCCompile (
 
   if (RunNow) {
     AGENT_STRBUF  RunOut;
+    if (mTccStageCb != NULL) {
+      mTccStageCb ("Running compiled EFI...");
+    }
+
     if (!EFI_ERROR (AgentStrBufInit (&RunOut, 512))) {
       RunEfiImageCaptured (
         ((Opts.OutputPath != NULL) && (*Opts.OutputPath != '\0')) ? Opts.OutputPath : NULL,

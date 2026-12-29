@@ -473,7 +473,7 @@ AgentConfigInitDefaults (
     );
   UnicodeSPrint (Config->CaCertPath, sizeof (Config->CaCertPath), L"\\EFI\\AiAgent\\cacerts.esl");
   UnicodeSPrint (Config->FontPath, sizeof (Config->FontPath), L"\\EFI\\AiAgent\\unifont.bin");
-  Config->TimeoutSec        = 120;
+  Config->TimeoutSec        = 180;
   Config->MaxSteps          = 32;
   Config->MaxTokens         = 32768;
   Config->ReasoningEffort   = AGENT_REASONING_OFF;
@@ -523,7 +523,7 @@ ApplyGlobalKeyValue (
       FreePool (WideVal);
     }
   } else if (AgentAsciiStriCmp (Key, "timeout_sec") == 0) {
-    Config->TimeoutSec = ParseUint32Value (Val, 120);
+    Config->TimeoutSec = ParseUint32Value (Val, 180);
     if (Config->TimeoutSec < 5) {
       Config->TimeoutSec = 5;
     }

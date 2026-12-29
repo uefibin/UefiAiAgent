@@ -41,7 +41,7 @@ read_only = false
 # auto_approve = false
 
 [agent]
-timeout_sec = 120
+timeout_sec = 180
 max_steps = 32
 max_tokens = 32768
 context_kb = 64

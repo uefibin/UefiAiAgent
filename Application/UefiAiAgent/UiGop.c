@@ -225,6 +225,11 @@ typedef struct {
   AGENT_TELEMETRY                 Telemetry;
   CHAR8                           StatusText[96];
   BOOLEAN                         IsBusy;
+  EFI_TIME                        BusyStartTime;
+  BOOLEAN                         BusyStartValid;
+  UINT32                          BusyTickAccumMs;
+  UINT32                          BusyElapsedSec;
+  UINT32                          BusyLastRenderedSec;
   CHAR8                           ActiveTool[48];
   UI_MESSAGE                      Messages[UI_MAX_MESSAGES];
   UINTN                           MessageCount;
@@ -797,6 +802,7 @@ STATIC CONST UI_SLASH_CMD  mSlashCmds[] = {
   { "/compact",   STRING_TOKEN (STR_CMD_COMPACT) },
   { "/config",    STRING_TOKEN (STR_CMD_CONFIG) },
   { "/context",   STRING_TOKEN (STR_CMD_CONTEXT) },
+  { "/continue",  STRING_TOKEN (STR_CMD_CONTINUE) },
   { "/crun ",     STRING_TOKEN (STR_CMD_CRUN) },
   { "/display",   STRING_TOKEN (STR_CMD_DISPLAY) },
   { "/efirun ",   STRING_TOKEN (STR_CMD_EFIRUN) },
@@ -2781,6 +2787,120 @@ RenderTableRow (
 
 STATIC
 VOID
+FormatElapsedSec (
+  IN  UINT32  Sec,
+  OUT CHAR8   *Buf,
+  IN  UINTN   BufSize
+  )
+{
+  if ((Buf == NULL) || (BufSize == 0)) {
+    return;
+  }
+
+  if (Sec >= 60U) {
+    AsciiSPrint (Buf, BufSize, "%um%02us", Sec / 60U, Sec % 60U);
+  } else {
+    AsciiSPrint (Buf, BufSize, "%us", Sec);
+  }
+}
+
+STATIC
+BOOLEAN
+UpdateBusyElapsedSec (
+  IN UINT32  AddMs
+  )
+{
+  UINT32    TickSec;
+  UINT32    RtcSec = 0;
+  UINT32    CurSec;
+  EFI_TIME  Now;
+
+  if (!mUi.IsBusy) {
+    return FALSE;
+  }
+
+  mUi.BusyTickAccumMs += AddMs;
+  TickSec              = mUi.BusyTickAccumMs / 1000U;
+
+  if (mUi.BusyStartValid) {
+    ZeroMem (&Now, sizeof (Now));
+    if (!EFI_ERROR (gRT->GetTime (&Now, NULL)) &&
+        (Now.Year == mUi.BusyStartTime.Year) &&
+        (Now.Month == mUi.BusyStartTime.Month))
+    {
+      UINT64  StartS = (UINT64)mUi.BusyStartTime.Day * 86400ULL +
+                       (UINT64)mUi.BusyStartTime.Hour * 3600ULL +
+                       (UINT64)mUi.BusyStartTime.Minute * 60ULL +
+                       (UINT64)mUi.BusyStartTime.Second;
+      UINT64  NowS   = (UINT64)Now.Day * 86400ULL +
+                       (UINT64)Now.Hour * 3600ULL +
+                       (UINT64)Now.Minute * 60ULL +
+                       (UINT64)Now.Second;
+      if (NowS >= StartS) {
+        RtcSec = (UINT32)(NowS - StartS);
+      }
+    }
+  }
+
+  CurSec = (RtcSec > TickSec) ? RtcSec : TickSec;
+  if (CurSec != mUi.BusyElapsedSec) {
+    mUi.BusyElapsedSec = CurSec;
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+STATIC
+VOID
+RenderStatusBar (
+  IN OUT UI_CANVAS       *Canvas,
+  IN     CONST UI_THEME  *Theme
+  );
+
+STATIC
+VOID
+RenderHeader (
+  IN OUT UI_CANVAS       *Canvas,
+  IN     CONST UI_THEME  *Theme
+  );
+
+STATIC
+VOID
+PresentFrame (
+  VOID
+  );
+
+STATIC
+VOID
+RedrawBusyTimerBars (
+  VOID
+  )
+{
+  UI_CANVAS       Canvas;
+  CONST UI_THEME  *Theme;
+  UINTN           SavedHits;
+
+  if (!mUi.UseGop || (mUi.Gop == NULL) || (mUi.BaseFb == NULL) || (mUi.Fb == NULL) || mUi.InRender) {
+    return;
+  }
+
+  mUi.InRender            = TRUE;
+  SavedHits               = mUi.HitCount;
+  Theme                   = CurrentTheme ();
+  Canvas.Pixels           = mUi.BaseFb;
+  Canvas.Width            = mUi.Width;
+  Canvas.Height           = mUi.Height;
+  RenderHeader (&Canvas, Theme);
+  RenderStatusBar (&Canvas, Theme);
+  mUi.HitCount            = SavedHits;
+  mUi.BusyLastRenderedSec = mUi.BusyElapsedSec;
+  PresentFrame ();
+  mUi.InRender            = FALSE;
+}
+
+STATIC
+VOID
 RenderHeader (
   IN OUT UI_CANVAS       *Canvas,
   IN     CONST UI_THEME  *Theme
@@ -2908,8 +3028,18 @@ RenderHeader (
 
     if (Avail > 80) {
       INT32  StatW;
+      CHAR8  StatDisp[128];
+
+      if (mUi.IsBusy) {
+        CHAR8  ElBuf[24];
+        FormatElapsedSec (mUi.BusyElapsedSec, ElBuf, sizeof (ElBuf));
+        AsciiSPrint (StatDisp, sizeof (StatDisp), "%a (%a)", mUi.StatusText, ElBuf);
+      } else {
+        AsciiSPrint (StatDisp, sizeof (StatDisp), "%a", mUi.StatusText);
+      }
+
       UiFillCircleAA (Canvas, StatX + 4, 21, 3, DotCol);
-      StatW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, mUi.StatusText, AsciiStrLen (mUi.StatusText));
+      StatW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, StatDisp, AsciiStrLen (StatDisp));
       if (StatW > Avail - 14) {
         StatW = Avail - 14;
       }
@@ -2920,7 +3050,7 @@ RenderHeader (
         UI_FONT_REGULAR,
         StatX + 12,
         13,
-        mUi.StatusText,
+        StatDisp,
         StatW,
         mUi.IsBusy ? Theme->AccentAmber : Theme->TextMuted
         );
@@ -5005,9 +5135,19 @@ RenderStatusBar (
 
   // Ready / Busy
   {
-    CONST CHAR8  *StLbl = mUi.IsBusy ? AgentStr (STRING_TOKEN (STR_STATUS_BUSY)) : AgentStr (STRING_TOKEN (STR_STATUS_READY));
+    CHAR8        BusyBuf[48];
+    CONST CHAR8  *StLbl;
+    if (mUi.IsBusy) {
+      CHAR8  ElBuf[24];
+      FormatElapsedSec (mUi.BusyElapsedSec, ElBuf, sizeof (ElBuf));
+      AsciiSPrint (BusyBuf, sizeof (BusyBuf), "%a %a", AgentStr (STRING_TOKEN (STR_STATUS_BUSY)), ElBuf);
+      StLbl = BusyBuf;
+    } else {
+      StLbl = AgentStr (STRING_TOKEN (STR_STATUS_READY));
+    }
+
     Tw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, StLbl, AsciiStrLen (StLbl));
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, StLbl, Tw + 4, Theme->TextMuted);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, StLbl, Tw + 4, mUi.IsBusy ? Theme->AccentAmber : Theme->TextMuted);
     CurX += Tw;
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, Sep, SepW + 2, Theme->TextMuted);
     CurX += SepW;
@@ -6904,6 +7044,19 @@ AgentUiSetStatus (
 
   if (!IsBusy || (!PrevBusy && IsBusy)) {
     mUi.CancelRequested = FALSE;
+  }
+
+  if (!PrevBusy && IsBusy) {
+    mUi.BusyTickAccumMs     = 0;
+    mUi.BusyElapsedSec      = 0;
+    mUi.BusyLastRenderedSec = 0;
+    ZeroMem (&mUi.BusyStartTime, sizeof (mUi.BusyStartTime));
+    mUi.BusyStartValid = !EFI_ERROR (gRT->GetTime (&mUi.BusyStartTime, NULL));
+  } else if (!IsBusy) {
+    mUi.BusyTickAccumMs     = 0;
+    mUi.BusyElapsedSec      = 0;
+    mUi.BusyLastRenderedSec = 0;
+    mUi.BusyStartValid      = FALSE;
   }
 
   mUi.IsBusy = IsBusy;
@@ -9561,6 +9714,8 @@ DrawSessionPickerDialog (
   IN UINTN                          ActiveSlot,
   IN UINTN                          DefaultIdx,
   IN UINTN                          SelectedIdx,
+  IN UINTN                          ScrollTop,
+  IN UINTN                          MaxVisible,
   IN INT32                          DlgX,
   IN INT32                          DlgY,
   IN INT32                          DlgW,
@@ -9571,6 +9726,8 @@ DrawSessionPickerDialog (
   IN INT32                          BtnOkW,
   IN INT32                          BtnDelX,
   IN INT32                          BtnDelW,
+  IN INT32                          BtnClearAllX,
+  IN INT32                          BtnClearAllW,
   IN INT32                          BtnCancelX,
   IN INT32                          BtnCancelW,
   IN INT32                          BtnY,
@@ -9579,6 +9736,7 @@ DrawSessionPickerDialog (
 {
   UI_CANVAS  Canvas;
   UINTN      Idx;
+  UINTN      EndIdx;
   INT32      CardX;
   INT32      CardW;
   INT32      ListTop;
@@ -9592,17 +9750,30 @@ DrawSessionPickerDialog (
   UiDrawRoundedBorderAA (&Canvas, DlgX, DlgY, DlgW, DlgH, 12, Theme->BorderStrong);
 
   UiFillRect (&Canvas, DlgX + 1, DlgY + 44, DlgW - 2, 1, Theme->Border);
-  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 14, AgentStr (STRING_TOKEN (STR_RESUME_TITLE)), DlgW - 36, Theme->TextPrimary);
+  UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 18, DlgY + 14, AgentStr (STRING_TOKEN (STR_RESUME_TITLE)), DlgW - 180, Theme->TextPrimary);
+
+  EndIdx = ScrollTop + MaxVisible;
+  if (EndIdx > SlotCount) {
+    EndIdx = SlotCount;
+  }
+
+  if (SlotCount > MaxVisible) {
+    CHAR8  PageBuf[48];
+    INT32  PageW;
+    AsciiSPrint (PageBuf, sizeof (PageBuf), "%u-%u / %u", (UINT32)(ScrollTop + 1U), (UINT32)EndIdx, (UINT32)SlotCount);
+    PageW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, PageBuf, AsciiStrLen (PageBuf));
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + DlgW - 18 - PageW, DlgY + 15, PageBuf, PageW + 4, Theme->TextMuted);
+  }
 
   CardX   = DlgX + 18;
   CardW   = DlgW - 36;
   ListTop = DlgY + 54;
 
-  for (Idx = 0; Idx < SlotCount; Idx++) {
-    INT32                         CardY      = ListTop + (INT32)Idx * (RowH + RowGap);
-    BOOLEAN                       IsSelected = (Idx == SelectedIdx);
-    CONST AGENT_SESSION_SLOT_INFO *Info      = &Slots[Idx];
-    CHAR8                         Tag[40];
+  for (Idx = ScrollTop; Idx < EndIdx; Idx++) {
+    INT32                          CardY      = ListTop + (INT32)(Idx - ScrollTop) * (RowH + RowGap);
+    BOOLEAN                        IsSelected = (Idx == SelectedIdx);
+    CONST AGENT_SESSION_SLOT_INFO  *Info      = &Slots[Idx];
+    CHAR8                          Tag[40];
 
     UiFillRoundedRectAA (
       &Canvas,
@@ -9689,23 +9860,29 @@ DrawSessionPickerDialog (
     );
 
   {
-    CONST CHAR8  *OkLbl     = AgentStr (STRING_TOKEN (STR_RESUME_BTN_OK));
-    CONST CHAR8  *DelLbl    = AgentStr (STRING_TOKEN (STR_RESUME_BTN_DEL));
-    CONST CHAR8  *CancelLbl = AgentStr (STRING_TOKEN (STR_RESUME_BTN_CANCEL));
-    INT32        OkW        = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, OkLbl, AsciiStrLen (OkLbl));
-    INT32        DelW       = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, DelLbl, AsciiStrLen (DelLbl));
-    INT32        CanW       = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CancelLbl, AsciiStrLen (CancelLbl));
+    CONST CHAR8  *OkLbl       = AgentStr (STRING_TOKEN (STR_RESUME_BTN_OK));
+    CONST CHAR8  *DelLbl      = AgentStr (STRING_TOKEN (STR_RESUME_BTN_DEL));
+    CONST CHAR8  *ClearAllLbl = AgentStr (STRING_TOKEN (STR_RESUME_BTN_CLEAR_ALL));
+    CONST CHAR8  *CancelLbl   = AgentStr (STRING_TOKEN (STR_RESUME_BTN_CANCEL));
+    INT32        OkW          = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_BOLD, OkLbl, AsciiStrLen (OkLbl));
+    INT32        DelW         = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, DelLbl, AsciiStrLen (DelLbl));
+    INT32        ClrW         = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, ClearAllLbl, AsciiStrLen (ClearAllLbl));
+    INT32        CanW         = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CancelLbl, AsciiStrLen (CancelLbl));
 
     UiFillRoundedRectAA (&Canvas, BtnOkX, BtnY, BtnOkW, BtnH, 8, Theme->Primary);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + (BtnOkW - OkW) / 2, BtnY + 9, OkLbl, BtnOkW - 12, Theme->PrimaryText);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_BOLD, BtnOkX + (BtnOkW - OkW) / 2, BtnY + 9, OkLbl, BtnOkW - 8, Theme->PrimaryText);
 
     UiFillRoundedRectAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BgPill);
     UiDrawRoundedBorderAA (&Canvas, BtnDelX, BtnY, BtnDelW, BtnH, 8, Theme->BorderStrong);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnDelX + (BtnDelW - DelW) / 2, BtnY + 9, DelLbl, BtnDelW - 12, Theme->AccentRed);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnDelX + (BtnDelW - DelW) / 2, BtnY + 9, DelLbl, BtnDelW - 8, Theme->AccentRed);
+
+    UiFillRoundedRectAA (&Canvas, BtnClearAllX, BtnY, BtnClearAllW, BtnH, 8, Theme->BgPill);
+    UiDrawRoundedBorderAA (&Canvas, BtnClearAllX, BtnY, BtnClearAllW, BtnH, 8, Theme->BorderStrong);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnClearAllX + (BtnClearAllW - ClrW) / 2, BtnY + 9, ClearAllLbl, BtnClearAllW - 8, Theme->AccentRed);
 
     UiFillRoundedRectAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BgPill);
     UiDrawRoundedBorderAA (&Canvas, BtnCancelX, BtnY, BtnCancelW, BtnH, 8, Theme->BorderStrong);
-    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnCancelX + (BtnCancelW - CanW) / 2, BtnY + 9, CancelLbl, BtnCancelW - 12, Theme->TextPrimary);
+    UiDrawText (&Canvas, &mUi.FontPack, UI_FONT_REGULAR, BtnCancelX + (BtnCancelW - CanW) / 2, BtnY + 9, CancelLbl, BtnCancelW - 8, Theme->TextPrimary);
   }
 
   PresentFrame ();
@@ -9725,6 +9902,8 @@ AgentUiSelectSession (
   UINTN           EventIdx;
   CONST UI_THEME  *Theme;
   UINTN           SelectedIdx;
+  UINTN           ScrollTop = 0;
+  UINTN           MaxVisible;
   UINTN           Idx;
   INT32           DlgW;
   INT32           DlgH;
@@ -9737,10 +9916,13 @@ AgentUiSelectSession (
   INT32           CardW;
   INT32           BtnY;
   INT32           BtnH = 34;
+  INT32           BtnGap;
   INT32           BtnOkX;
   INT32           BtnOkW;
   INT32           BtnDelX;
   INT32           BtnDelW;
+  INT32           BtnClearAllX;
+  INT32           BtnClearAllW;
   INT32           BtnCancelX;
   INT32           BtnCancelW;
   EFI_EVENT       Events[2];
@@ -9771,7 +9953,7 @@ AgentUiSelectSession (
         );
     }
 
-    AsciiPrint ("Select [1-3], Enter (default #%u), D (delete), or ESC/Q (cancel): ", (UINT32)(Slots[SelectedIdx].Slot + 1U));
+    AsciiPrint ("Select Enter (default #%u), D (delete), C (clear all), or ESC/Q (cancel): ", (UINT32)(Slots[SelectedIdx].Slot + 1U));
     while (TRUE) {
       gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIdx);
       if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
@@ -9780,7 +9962,7 @@ AgentUiSelectSession (
           return UI_SESSION_RESTORE;
         }
 
-        if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'3')) {
+        if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'9')) {
           UINTN  WantSlot = (UINTN)(Key.UnicodeChar - L'1');
           for (Idx = 0; Idx < SlotCount; Idx++) {
             if (Slots[Idx].Slot == WantSlot) {
@@ -9793,6 +9975,10 @@ AgentUiSelectSession (
         if ((Key.UnicodeChar == L'd') || (Key.UnicodeChar == L'D') || (Key.ScanCode == SCAN_DELETE)) {
           *OutSelectedSlot = Slots[SelectedIdx].Slot;
           return UI_SESSION_DELETE;
+        }
+
+        if ((Key.UnicodeChar == L'c') || (Key.UnicodeChar == L'C')) {
+          return UI_SESSION_DELETE_ALL;
         }
 
         if ((Key.UnicodeChar == L'q') || (Key.UnicodeChar == L'Q') || (Key.ScanCode == SCAN_ESC)) {
@@ -9814,10 +10000,28 @@ AgentUiSelectSession (
     }
   }
 
-  DlgW = (mUi.Width >= 720) ? 640 : ((INT32)mUi.Width - 40);
-  DlgH = 54 + (INT32)SlotCount * (RowH + RowGap) + 82;
-  if (DlgH > (INT32)mUi.Height - 24) {
-    DlgH = (INT32)mUi.Height - 24;
+  {
+    INT32  CalcVis = ((INT32)mUi.Height - 190) / (RowH + RowGap);
+    if (CalcVis < 3) {
+      CalcVis = 3;
+    } else if (CalcVis > 7) {
+      CalcVis = 7;
+    }
+
+    MaxVisible = (UINTN)CalcVis;
+  }
+
+  if (SelectedIdx >= MaxVisible) {
+    ScrollTop = SelectedIdx - MaxVisible + 1U;
+  }
+
+  {
+    UINTN  VisRows = (SlotCount < MaxVisible) ? SlotCount : MaxVisible;
+    DlgW = (mUi.Width >= 720) ? 660 : ((INT32)mUi.Width - 40);
+    DlgH = 54 + (INT32)VisRows * (RowH + RowGap) + 82;
+    if (DlgH > (INT32)mUi.Height - 24) {
+      DlgH = (INT32)mUi.Height - 24;
+    }
   }
 
   DlgX    = ((INT32)mUi.Width - DlgW) / 2;
@@ -9827,19 +10031,24 @@ AgentUiSelectSession (
   CardW   = DlgW - 36;
   BtnY    = DlgY + DlgH - 46;
 
-  if (DlgW >= 500) {
-    BtnOkW     = 160;
-    BtnDelW    = 124;
-    BtnCancelW = 124;
+  if (DlgW >= 580) {
+    BtnOkW       = 152;
+    BtnDelW      = 112;
+    BtnClearAllW = 124;
+    BtnCancelW   = 112;
+    BtnGap       = 10;
   } else {
-    BtnOkW     = 128;
-    BtnDelW    = 96;
-    BtnCancelW = 96;
+    BtnOkW       = 120;
+    BtnDelW      = 90;
+    BtnClearAllW = 96;
+    BtnCancelW   = 90;
+    BtnGap       = 8;
   }
 
-  BtnOkX     = DlgX + 18;
-  BtnDelX    = BtnOkX + BtnOkW + 12;
-  BtnCancelX = DlgX + DlgW - 18 - BtnCancelW;
+  BtnOkX       = DlgX + 18;
+  BtnDelX      = BtnOkX + BtnOkW + BtnGap;
+  BtnClearAllX = BtnDelX + BtnDelW + BtnGap;
+  BtnCancelX   = DlgX + DlgW - 18 - BtnCancelW;
 
   DrawSessionPickerDialog (
     Theme,
@@ -9848,6 +10057,8 @@ AgentUiSelectSession (
     ActiveSlot,
     DefaultSelectedIdx,
     SelectedIdx,
+    ScrollTop,
+    MaxVisible,
     DlgX,
     DlgY,
     DlgW,
@@ -9858,6 +10069,8 @@ AgentUiSelectSession (
     BtnOkW,
     BtnDelX,
     BtnDelW,
+    BtnClearAllX,
+    BtnClearAllW,
     BtnCancelX,
     BtnCancelW,
     BtnY,
@@ -9887,7 +10100,28 @@ AgentUiSelectSession (
       INT32    Wheel   = 0;
       PollPointers (TRUE, &Moved, &Clicked, &RClick, &Wheel);
 
-      if (Clicked) {
+      if (Wheel != 0) {
+        if (SlotCount > MaxVisible) {
+          UINTN  MaxTop = SlotCount - MaxVisible;
+          if (Wheel > 0) {
+            ScrollTop = (ScrollTop > 0) ? (ScrollTop - 1U) : 0U;
+          } else {
+            ScrollTop = (ScrollTop < MaxTop) ? (ScrollTop + 1U) : MaxTop;
+          }
+
+          DrawSessionPickerDialog (
+            Theme, Slots, SlotCount, ActiveSlot, DefaultSelectedIdx, SelectedIdx,
+            ScrollTop, MaxVisible, DlgX, DlgY, DlgW, DlgH, RowH, RowGap,
+            BtnOkX, BtnOkW, BtnDelX, BtnDelW, BtnClearAllX, BtnClearAllW,
+            BtnCancelX, BtnCancelW, BtnY, BtnH
+            );
+        }
+      } else if (Clicked) {
+        UINTN  EndIdx = ScrollTop + MaxVisible;
+        if (EndIdx > SlotCount) {
+          EndIdx = SlotCount;
+        }
+
         if ((mUi.MouseX < DlgX) || (mUi.MouseX >= DlgX + DlgW) ||
             (mUi.MouseY < DlgY) || (mUi.MouseY >= DlgY + DlgH))
         {
@@ -9900,19 +10134,30 @@ AgentUiSelectSession (
           return UI_SESSION_CANCEL;
         }
 
-        for (Idx = 0; Idx < SlotCount; Idx++) {
-          INT32  CardY = ListTop + (INT32)Idx * (RowH + RowGap);
+        for (Idx = ScrollTop; Idx < EndIdx; Idx++) {
+          INT32  CardY = ListTop + (INT32)(Idx - ScrollTop) * (RowH + RowGap);
           if ((mUi.MouseX >= CardX) && (mUi.MouseX < CardX + CardW) &&
               (mUi.MouseY >= CardY) && (mUi.MouseY < CardY + RowH))
           {
-            *OutSelectedSlot = Slots[Idx].Slot;
-            if (TickTimer != NULL) {
-              gBS->SetTimer (TickTimer, TimerCancel, 0);
-              gBS->CloseEvent (TickTimer);
-            }
+            if (SelectedIdx == Idx) {
+              *OutSelectedSlot = Slots[Idx].Slot;
+              if (TickTimer != NULL) {
+                gBS->SetTimer (TickTimer, TimerCancel, 0);
+                gBS->CloseEvent (TickTimer);
+              }
 
-            AgentUiRender ();
-            return UI_SESSION_RESTORE;
+              AgentUiRender ();
+              return UI_SESSION_RESTORE;
+            } else {
+              SelectedIdx = Idx;
+              DrawSessionPickerDialog (
+                Theme, Slots, SlotCount, ActiveSlot, DefaultSelectedIdx, SelectedIdx,
+                ScrollTop, MaxVisible, DlgX, DlgY, DlgW, DlgH, RowH, RowGap,
+                BtnOkX, BtnOkW, BtnDelX, BtnDelW, BtnClearAllX, BtnClearAllW,
+                BtnCancelX, BtnCancelW, BtnY, BtnH
+                );
+              break;
+            }
           }
         }
 
@@ -9942,6 +10187,18 @@ AgentUiSelectSession (
           return UI_SESSION_DELETE;
         }
 
+        if ((mUi.MouseX >= BtnClearAllX) && (mUi.MouseX < BtnClearAllX + BtnClearAllW) &&
+            (mUi.MouseY >= BtnY) && (mUi.MouseY < BtnY + BtnH))
+        {
+          if (TickTimer != NULL) {
+            gBS->SetTimer (TickTimer, TimerCancel, 0);
+            gBS->CloseEvent (TickTimer);
+          }
+
+          AgentUiRender ();
+          return UI_SESSION_DELETE_ALL;
+        }
+
         if ((mUi.MouseX >= BtnCancelX) && (mUi.MouseX < BtnCancelX + BtnCancelW) &&
             (mUi.MouseY >= BtnY) && (mUi.MouseY < BtnY + BtnH))
         {
@@ -9954,101 +10211,41 @@ AgentUiSelectSession (
           return UI_SESSION_CANCEL;
         }
       } else if (Moved) {
-        BOOLEAN  HoverChanged = FALSE;
-        for (Idx = 0; Idx < SlotCount; Idx++) {
-          INT32  CardY = ListTop + (INT32)Idx * (RowH + RowGap);
-          if ((mUi.MouseX >= CardX) && (mUi.MouseX < CardX + CardW) &&
-              (mUi.MouseY >= CardY) && (mUi.MouseY < CardY + RowH))
-          {
-            if (SelectedIdx != Idx) {
-              SelectedIdx  = Idx;
-              HoverChanged = TRUE;
-            }
-
-            break;
-          }
-        }
-
-        if (HoverChanged) {
-          DrawSessionPickerDialog (
-            Theme,
-            Slots,
-            SlotCount,
-            ActiveSlot,
-            DefaultSelectedIdx,
-            SelectedIdx,
-            DlgX,
-            DlgY,
-            DlgW,
-            DlgH,
-            RowH,
-            RowGap,
-            BtnOkX,
-            BtnOkW,
-            BtnDelX,
-            BtnDelW,
-            BtnCancelX,
-            BtnCancelW,
-            BtnY,
-            BtnH
-            );
-        } else {
-          PresentFrame ();
-        }
+        PresentFrame ();
       }
     }
 
     if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
       if (Key.ScanCode == SCAN_UP) {
         SelectedIdx = (SelectedIdx > 0) ? (SelectedIdx - 1U) : (SlotCount - 1U);
+        if (SelectedIdx < ScrollTop) {
+          ScrollTop = SelectedIdx;
+        } else if (SelectedIdx >= ScrollTop + MaxVisible) {
+          ScrollTop = SelectedIdx - MaxVisible + 1U;
+        }
+
         DrawSessionPickerDialog (
-          Theme,
-          Slots,
-          SlotCount,
-          ActiveSlot,
-          DefaultSelectedIdx,
-          SelectedIdx,
-          DlgX,
-          DlgY,
-          DlgW,
-          DlgH,
-          RowH,
-          RowGap,
-          BtnOkX,
-          BtnOkW,
-          BtnDelX,
-          BtnDelW,
-          BtnCancelX,
-          BtnCancelW,
-          BtnY,
-          BtnH
+          Theme, Slots, SlotCount, ActiveSlot, DefaultSelectedIdx, SelectedIdx,
+          ScrollTop, MaxVisible, DlgX, DlgY, DlgW, DlgH, RowH, RowGap,
+          BtnOkX, BtnOkW, BtnDelX, BtnDelW, BtnClearAllX, BtnClearAllW,
+          BtnCancelX, BtnCancelW, BtnY, BtnH
           );
         continue;
       }
 
       if (Key.ScanCode == SCAN_DOWN) {
         SelectedIdx = (SelectedIdx + 1U < SlotCount) ? (SelectedIdx + 1U) : 0U;
+        if (SelectedIdx < ScrollTop) {
+          ScrollTop = SelectedIdx;
+        } else if (SelectedIdx >= ScrollTop + MaxVisible) {
+          ScrollTop = SelectedIdx - MaxVisible + 1U;
+        }
+
         DrawSessionPickerDialog (
-          Theme,
-          Slots,
-          SlotCount,
-          ActiveSlot,
-          DefaultSelectedIdx,
-          SelectedIdx,
-          DlgX,
-          DlgY,
-          DlgW,
-          DlgH,
-          RowH,
-          RowGap,
-          BtnOkX,
-          BtnOkW,
-          BtnDelX,
-          BtnDelW,
-          BtnCancelX,
-          BtnCancelW,
-          BtnY,
-          BtnH
+          Theme, Slots, SlotCount, ActiveSlot, DefaultSelectedIdx, SelectedIdx,
+          ScrollTop, MaxVisible, DlgX, DlgY, DlgW, DlgH, RowH, RowGap,
+          BtnOkX, BtnOkW, BtnDelX, BtnDelW, BtnClearAllX, BtnClearAllW,
+          BtnCancelX, BtnCancelW, BtnY, BtnH
           );
         continue;
       }
@@ -10064,7 +10261,7 @@ AgentUiSelectSession (
         return UI_SESSION_RESTORE;
       }
 
-      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'3')) {
+      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'9')) {
         UINTN  WantSlot = (UINTN)(Key.UnicodeChar - L'1');
         for (Idx = 0; Idx < SlotCount; Idx++) {
           if (Slots[Idx].Slot == WantSlot) {
@@ -10089,6 +10286,16 @@ AgentUiSelectSession (
 
         AgentUiRender ();
         return UI_SESSION_DELETE;
+      }
+
+      if ((Key.UnicodeChar == L'c') || (Key.UnicodeChar == L'C')) {
+        if (TickTimer != NULL) {
+          gBS->SetTimer (TickTimer, TimerCancel, 0);
+          gBS->CloseEvent (TickTimer);
+        }
+
+        AgentUiRender ();
+        return UI_SESSION_DELETE_ALL;
       }
 
       if ((Key.ScanCode == SCAN_ESC) || (Key.UnicodeChar == L'q') || (Key.UnicodeChar == L'Q')) {
@@ -10152,12 +10359,22 @@ OnBusyPumpTimer (
   (VOID)Event;
   (VOID)Context;
 
-  if (!mUi.UseGop || !mUi.HasMouse || mUi.InRender || mUi.InBusyTick) {
+  if (!mUi.UseGop || mUi.InRender || mUi.InBusyTick) {
     return;
   }
 
   mUi.InBusyTick = TRUE;
-  PumpMouseEvents (FALSE);
+  if (mUi.HasMouse) {
+    PumpMouseEvents (FALSE);
+  }
+
+  if (mUi.IsBusy) {
+    UpdateBusyElapsedSec (30U);
+    if (mUi.BusyElapsedSec != mUi.BusyLastRenderedSec) {
+      RedrawBusyTimerBars ();
+    }
+  }
+
   mUi.InBusyTick = FALSE;
 }
 
@@ -10169,7 +10386,7 @@ AgentUiSetBusyPump (
   EFI_STATUS  Status;
 
   if (Enable) {
-    if (!mUi.UseGop || !mUi.HasMouse) {
+    if (!mUi.UseGop) {
       return;
     }
 
@@ -10207,6 +10424,12 @@ AgentUiPollCancel (
 
   if (!mUi.InRender && !mUi.InBusyTick) {
     PumpMouseEvents (TRUE);
+    if (mUi.IsBusy) {
+      UpdateBusyElapsedSec (0U);
+      if (mUi.BusyElapsedSec != mUi.BusyLastRenderedSec) {
+        RedrawBusyTimerBars ();
+      }
+    }
   }
 
   if (mUi.CancelRequested) {

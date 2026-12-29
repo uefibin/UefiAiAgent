@@ -12,7 +12,7 @@
 #include "AgentUi.h"
 #include "AgentSession.h"
 
-#define AGENT_MAX_HISTORY_MESSAGES  128
+#define AGENT_MAX_HISTORY_MESSAGES  256
 #define AGENT_LOOP_RING_SIZE        16
 
 typedef struct {

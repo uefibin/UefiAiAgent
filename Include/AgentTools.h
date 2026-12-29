@@ -61,3 +61,12 @@ AgentToolGetUint64 (
   IN  CONST CHAR8       *Key,
   OUT UINT64            *OutVal
   );
+
+typedef VOID (EFIAPI *AGENT_TCC_STAGE_CB)(
+  IN CONST CHAR8  *StageText
+  );
+
+VOID
+AgentTccSetStageCallback (
+  IN AGENT_TCC_STAGE_CB  Callback OPTIONAL
+  );

@@ -365,6 +365,186 @@ IsCompactedContextMsg (
 }
 
 STATIC
+UINTN
+GetActiveHistoryStartIdx (
+  IN CONST AGENT_CORE_CTX  *Ctx
+  )
+{
+  UINTN  Idx;
+
+  if ((Ctx == NULL) || (Ctx->HistoryCount <= 1)) {
+    return 1;
+  }
+
+  for (Idx = Ctx->HistoryCount; Idx > 1; Idx--) {
+    if (IsCompactedContextMsg (&Ctx->History[Idx - 1])) {
+      return Idx - 1;
+    }
+  }
+
+  return 1;
+}
+
+STATIC
+INTN
+CompareSessionTimeDesc (
+  IN CONST AGENT_SESSION_SLOT_INFO  *A,
+  IN CONST AGENT_SESSION_SLOT_INFO  *B,
+  IN UINTN                          ActiveSlot
+  )
+{
+  UINT64  Va;
+  UINT64  Vb;
+
+  Va = ((UINT64)A->Timestamp.Year << 40) |
+       ((UINT64)A->Timestamp.Month << 32) |
+       ((UINT64)A->Timestamp.Day << 24) |
+       ((UINT64)A->Timestamp.Hour << 16) |
+       ((UINT64)A->Timestamp.Minute << 8) |
+       (UINT64)A->Timestamp.Second;
+  Vb = ((UINT64)B->Timestamp.Year << 40) |
+       ((UINT64)B->Timestamp.Month << 32) |
+       ((UINT64)B->Timestamp.Day << 24) |
+       ((UINT64)B->Timestamp.Hour << 16) |
+       ((UINT64)B->Timestamp.Minute << 8) |
+       (UINT64)B->Timestamp.Second;
+
+  if (Va != Vb) {
+    return (Va > Vb) ? -1 : 1;
+  }
+
+  if (A->Slot == ActiveSlot) {
+    return -1;
+  }
+
+  if (B->Slot == ActiveSlot) {
+    return 1;
+  }
+
+  return (A->Slot < B->Slot) ? -1 : ((A->Slot > B->Slot) ? 1 : 0);
+}
+
+STATIC
+VOID
+SortSessionsNewestFirst (
+  IN OUT AGENT_SESSION_SLOT_INFO  *Slots,
+  IN     UINTN                    Count,
+  IN     UINTN                    ActiveSlot
+  )
+{
+  UINTN  I;
+  UINTN  J;
+
+  for (I = 1; I < Count; I++) {
+    AGENT_SESSION_SLOT_INFO  Key = Slots[I];
+    J = I;
+    while ((J > 0) && (CompareSessionTimeDesc (&Key, &Slots[J - 1], ActiveSlot) < 0)) {
+      Slots[J] = Slots[J - 1];
+      J--;
+    }
+
+    Slots[J] = Key;
+  }
+}
+
+STATIC
+BOOLEAN
+ParseSessionSlotArg (
+  IN  CONST CHAR8  *Str,
+  OUT UINTN        *OutSlot
+  )
+{
+  UINTN  Val = 0;
+
+  if ((Str == NULL) || (*Str == '\0') || (OutSlot == NULL)) {
+    return FALSE;
+  }
+
+  while (*Str != '\0') {
+    if ((*Str < '0') || (*Str > '9')) {
+      return FALSE;
+    }
+
+    Val = Val * 10U + (UINTN)(*Str - '0');
+    if (Val > AGENT_SESSION_MAX_SLOTS) {
+      return FALSE;
+    }
+
+    Str++;
+  }
+
+  if ((Val < 1U) || (Val > AGENT_SESSION_MAX_SLOTS)) {
+    return FALSE;
+  }
+
+  *OutSlot = Val - 1U;
+  return TRUE;
+}
+
+STATIC
+VOID
+ResetCurrentSessionInMemory (
+  IN OUT AGENT_CORE_CTX  *Ctx
+  )
+{
+  UINTN  Idx;
+
+  if (Ctx == NULL) {
+    return;
+  }
+
+  for (Idx = 1; Idx < Ctx->HistoryCount; Idx++) {
+    AgentLlmFreeMessage (&Ctx->History[Idx]);
+  }
+
+  Ctx->HistoryCount          = 1;
+  Ctx->SessionTotalTokens    = 0;
+  Ctx->CompactCount          = 0;
+  Ctx->LastUserPrompt[0]     = '\0';
+  Ctx->CustomSessionTitle[0] = '\0';
+  Ctx->RecentCallCount       = 0;
+  Ctx->RecentCallWrite       = 0;
+  ZeroMem (Ctx->RecentCalls, sizeof (Ctx->RecentCalls));
+  AgentUiClearMessages ();
+}
+
+STATIC
+LLM_MESSAGE *
+BuildActiveLlmSlice (
+  IN  CONST AGENT_CORE_CTX  *Ctx,
+  OUT UINTN                 *OutCount
+  )
+{
+  UINTN        ActiveStart;
+  UINTN        Count;
+  LLM_MESSAGE  *Slice;
+
+  if ((Ctx == NULL) || (OutCount == NULL) || (Ctx->HistoryCount == 0)) {
+    if (OutCount != NULL) {
+      *OutCount = 0;
+    }
+
+    return NULL;
+  }
+
+  ActiveStart = GetActiveHistoryStartIdx (Ctx);
+  Count       = 1U + ((Ctx->HistoryCount > ActiveStart) ? (Ctx->HistoryCount - ActiveStart) : 0U);
+  Slice       = AllocateZeroPool (Count * sizeof (LLM_MESSAGE));
+  if (Slice == NULL) {
+    *OutCount = 0;
+    return NULL;
+  }
+
+  Slice[0] = Ctx->History[0];
+  if (Count > 1U) {
+    CopyMem (&Slice[1], &Ctx->History[ActiveStart], (Count - 1U) * sizeof (LLM_MESSAGE));
+  }
+
+  *OutCount = Count;
+  return Slice;
+}
+
+STATIC
 VOID
 CopyAsciiSafeCore (
   OUT CHAR8        *Dst,
@@ -471,21 +651,85 @@ EvictOldestAtomicGroup (
 }
 
 STATIC
+VOID
+EvictOldestActiveGroup (
+  IN OUT AGENT_CORE_CTX  *Ctx
+  )
+{
+  UINTN  ActiveStart;
+  UINTN  Start;
+  UINTN  End;
+
+  if ((Ctx == NULL) || (Ctx->HistoryCount <= 2)) {
+    return;
+  }
+
+  ActiveStart = GetActiveHistoryStartIdx (Ctx);
+  if (Ctx->HistoryCount <= ActiveStart + 1U) {
+    return;
+  }
+
+  if (IsCompactedContextMsg (&Ctx->History[ActiveStart]) || (Ctx->History[ActiveStart].Role == LLM_ROLE_USER)) {
+    Start = ActiveStart + 1U;
+  } else {
+    Start = ActiveStart;
+  }
+
+  if ((Start >= Ctx->HistoryCount) ||
+      ((Start == Ctx->HistoryCount - 1U) && (Ctx->History[Start].Role == LLM_ROLE_USER)))
+  {
+    return;
+  }
+
+  End = Start + 1U;
+  if ((Ctx->History[Start].Role == LLM_ROLE_ASSISTANT) &&
+      (Ctx->History[Start].ToolCallCount > 0))
+  {
+    while ((End < Ctx->HistoryCount) && (Ctx->History[End].Role == LLM_ROLE_TOOL)) {
+      End++;
+    }
+  }
+
+  while ((End < Ctx->HistoryCount) && (Ctx->History[End].Role == LLM_ROLE_TOOL)) {
+    End++;
+  }
+
+  if ((Start == ActiveStart + 1U) &&
+      !IsCompactedContextMsg (&Ctx->History[ActiveStart]) &&
+      (End < Ctx->HistoryCount) &&
+      (Ctx->History[End].Role == LLM_ROLE_USER))
+  {
+    DropHistoryRange (Ctx, ActiveStart, End - ActiveStart);
+    return;
+  }
+
+  DropHistoryRange (Ctx, Start, End - Start);
+}
+
+STATIC
 UINTN
 ComputeHistoryTotalBytes (
   IN CONST AGENT_CORE_CTX  *Ctx
   )
 {
   UINTN  Total = 0;
+  UINTN  ActiveStart;
   UINTN  Idx;
   UINTN  TcIdx;
 
-  if (Ctx == NULL) {
+  if ((Ctx == NULL) || (Ctx->HistoryCount == 0)) {
     return 0;
   }
 
+  ActiveStart = GetActiveHistoryStartIdx (Ctx);
   for (Idx = 0; Idx < Ctx->HistoryCount; Idx++) {
-    CONST LLM_MESSAGE  *M = &Ctx->History[Idx];
+    CONST LLM_MESSAGE  *M;
+
+    if ((Idx >= 1U) && (Idx < ActiveStart)) {
+      continue;
+    }
+
+    M = &Ctx->History[Idx];
     if (M->Content != NULL) {
       Total += AsciiStrLen (M->Content);
     }
@@ -548,9 +792,17 @@ SanitizeHistoryBeforeRequest (
 
   UINTN  MaxTotalBytes = GetContextMaxBytes (Ctx);
 
-  while ((Ctx->HistoryCount > 2) && (ComputeHistoryTotalBytes (Ctx) > MaxTotalBytes)) {
+  while ((Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 4U) && (GetActiveHistoryStartIdx (Ctx) > 1U)) {
     UINTN  PrevCount = Ctx->HistoryCount;
     EvictOldestAtomicGroup (Ctx);
+    if (Ctx->HistoryCount >= PrevCount) {
+      break;
+    }
+  }
+
+  while ((Ctx->HistoryCount > 2) && (ComputeHistoryTotalBytes (Ctx) > MaxTotalBytes)) {
+    UINTN  PrevCount = Ctx->HistoryCount;
+    EvictOldestActiveGroup (Ctx);
     if (Ctx->HistoryCount >= PrevCount) {
       break;
     }
@@ -589,6 +841,7 @@ ReplayHistoryToUi (
     if (M->Role == LLM_ROLE_USER) {
       if (IsCompactedContextMsg (M)) {
         AgentUiAppendMessage (MSG_SYSTEM, "COMPACTED CONTEXT", (M->Content != NULL) ? M->Content : "");
+        AgentUiCollapseLastByRole (MSG_SYSTEM, 3);
       } else {
         AgentUiAppendMessage (MSG_USER, "YOU", (M->Content != NULL) ? M->Content : "");
       }
@@ -641,6 +894,7 @@ SyncSessionsToUi (
     }
   }
 
+  SortSessionsNewestFirst (Slots, SlotCount, Ctx->ActiveSessionSlot);
   AgentUiSetSessions (
     Slots,
     SlotCount,
@@ -702,8 +956,10 @@ CompactConversationHistory (
   UINTN         Idx;
   UINTN         FirstKeptGroup;
   UINTN         SplitIdx;
+  UINTN         ActiveStart;
+  UINTN         BeforeActiveCount;
+  UINTN         AfterActiveCount;
   UINTN         BeforeBytes;
-  UINTN         BeforeCount;
   UINTN         AfterBytes;
   UINTN         MaxBytes;
   UINTN         TargetTailBytes;
@@ -720,9 +976,14 @@ CompactConversationHistory (
     return FALSE;
   }
 
-  BeforeBytes = ComputeHistoryTotalBytes (Ctx);
-  BeforeCount = Ctx->HistoryCount;
-  MaxBytes    = GetContextMaxBytes (Ctx);
+  ActiveStart       = GetActiveHistoryStartIdx (Ctx);
+  if (Ctx->HistoryCount <= ActiveStart + 1U) {
+    return FALSE;
+  }
+
+  BeforeBytes       = ComputeHistoryTotalBytes (Ctx);
+  BeforeActiveCount = Ctx->HistoryCount - ActiveStart;
+  MaxBytes          = GetContextMaxBytes (Ctx);
 
   GroupStart = AllocateZeroPool (Ctx->HistoryCount * sizeof (UINTN));
   GroupEnd   = AllocateZeroPool (Ctx->HistoryCount * sizeof (UINTN));
@@ -734,7 +995,7 @@ CompactConversationHistory (
     return FALSE;
   }
 
-  Idx = 1;
+  Idx = ActiveStart;
   while (Idx < Ctx->HistoryCount) {
     UINTN  End = Idx + 1;
     UINTN  Bytes = 0;
@@ -827,7 +1088,7 @@ CompactConversationHistory (
   FreePool (GroupEnd);
   FreePool (GroupBytes);
 
-  if (SplitIdx <= 1) {
+  if (SplitIdx <= ActiveStart) {
     return FALSE;
   }
 
@@ -835,7 +1096,7 @@ CompactConversationHistory (
     return FALSE;
   }
 
-  for (Idx = 1; (Idx < SplitIdx) && (Transcript.Length < 24576U); Idx++) {
+  for (Idx = ActiveStart; (Idx < SplitIdx) && (Transcript.Length < 24576U); Idx++) {
     CONST LLM_MESSAGE  *M = &Ctx->History[Idx];
     CONST CHAR8        *RoleLabel = "MSG";
     UINTN              CapLen;
@@ -949,7 +1210,7 @@ CompactConversationHistory (
   if (SummaryBody == NULL) {
     if (!EFI_ERROR (AgentStrBufInit (&LocalSum, 1024))) {
       AgentStrBufAppend (&LocalSum, "Local extractive summary of earlier steps:\n");
-      for (Idx = 1; (Idx < SplitIdx) && (LocalSum.Length < 2048U); Idx++) {
+      for (Idx = ActiveStart; (Idx < SplitIdx) && (LocalSum.Length < 2048U); Idx++) {
         CONST LLM_MESSAGE  *M = &Ctx->History[Idx];
         if ((M->Content == NULL) || (M->Content[0] == '\0')) {
           continue;
@@ -997,7 +1258,27 @@ CompactConversationHistory (
     );
   FreePool (SummaryBody);
 
-  DropHistoryRange (Ctx, 1, SplitIdx - 1);
+  // Non-destructive compaction: keep earlier messages in Ctx->History for UI display &
+  // session reload, and insert the compaction summary right at SplitIdx.
+  // Evict oldest archived messages only if the history array is nearly full.
+  while ((Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 2U) && (SplitIdx > 1U)) {
+    UINTN  PrevCount = Ctx->HistoryCount;
+    EvictOldestAtomicGroup (Ctx);
+    if (Ctx->HistoryCount >= PrevCount) {
+      break;
+    }
+
+    if (SplitIdx > (PrevCount - Ctx->HistoryCount)) {
+      SplitIdx -= (PrevCount - Ctx->HistoryCount);
+    } else {
+      SplitIdx = 1U;
+    }
+  }
+
+  if (Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES) {
+    AgentStrBufFree (&PromptBuf);
+    return FALSE;
+  }
 
   ZeroMem (&NewMsg, sizeof (NewMsg));
   NewMsg.Role    = LLM_ROLE_USER;
@@ -1007,25 +1288,26 @@ CompactConversationHistory (
     return FALSE;
   }
 
-  for (Idx = Ctx->HistoryCount; Idx > 1; Idx--) {
+  for (Idx = Ctx->HistoryCount; Idx > SplitIdx; Idx--) {
     Ctx->History[Idx] = Ctx->History[Idx - 1];
   }
 
-  Ctx->History[1] = NewMsg;
+  Ctx->History[SplitIdx] = NewMsg;
   Ctx->HistoryCount++;
   Ctx->CompactCount++;
 
-  AfterBytes = ComputeHistoryTotalBytes (Ctx);
+  AfterBytes       = ComputeHistoryTotalBytes (Ctx);
+  AfterActiveCount = Ctx->HistoryCount - SplitIdx;
   if ((OutReport != NULL) && (OutReportSize > 0)) {
     AsciiSPrint (
       OutReport,
       OutReportSize,
-      "Context compacted (%a): %u B -> %u B (%u -> %u msgs)",
+      "Context compacted (%a): %u B -> %u B (%u -> %u active msgs, full log kept)",
       ModeStr,
       (UINT32)BeforeBytes,
       (UINT32)AfterBytes,
-      (UINT32)BeforeCount,
-      (UINT32)Ctx->HistoryCount
+      (UINT32)BeforeActiveCount,
+      (UINT32)AfterActiveCount
       );
   }
 
@@ -1159,6 +1441,18 @@ SafetyLabelStr (
 }
 
 STATIC
+BOOLEAN
+EnsureApiKeyReady (
+  IN AGENT_CORE_CTX  *Ctx
+  );
+
+STATIC
+VOID
+RunAgentReActLoop (
+  IN OUT AGENT_CORE_CTX  *Ctx
+  );
+
+STATIC
 VOID
 HandleSlashCommand (
   IN OUT AGENT_CORE_CTX  *Ctx,
@@ -1177,13 +1471,10 @@ HandleSlashCommand (
   }
 
   if (AgentAsciiStriCmp (CmdLine, "/clear") == 0) {
-    AgentUiClearMessages ();
-    for (Idx = 1; Idx < Ctx->HistoryCount; Idx++) {
-      AgentLlmFreeMessage (&Ctx->History[Idx]);
-    }
-
-    Ctx->HistoryCount = 1;
-    AgentUiAppendMessage (MSG_SYSTEM, "SYSTEM", "Conversation history cleared.");
+    (VOID)AgentSessionDeleteSlot (Ctx->ActiveSessionSlot);
+    ResetCurrentSessionInMemory (Ctx);
+    SyncSessionsToUi (Ctx);
+    AgentUiAppendMessage (MSG_SYSTEM, "SYSTEM", "Current session cleared (memory & saved slot).");
     return;
   }
 
@@ -1193,13 +1484,14 @@ HandleSlashCommand (
       "COMMANDS",
       "/help               Show this help\n"
       "/status             Show context budget, model, NVRAM & agent state\n"
-      "/resume [1-3|last|list|delete]  Popup picker (no arg) or direct session action\n"
+      "/resume [1-12|last|list|delete] Popup picker (no arg) or direct session action\n"
       "/sessions           List all saved NVRAM sessions\n"
       "/save [title]       Save current session into UEFI NVRAM\n"
       "/new                Save current slot & start a clean session\n"
       "/compact [focus]    Compress earlier history into compact context\n"
       "/context [kb|auto on|off]  Inspect or adjust context budget (8..512 KB)\n"
       "/retry              Re-run the last user prompt from clean turn state\n"
+      "/continue           Resume interrupted turn keeping completed tool results\n"
       "/undo               Remove the last user turn & its tool outputs\n"
       "/steps [1..64]      Show or set max ReAct steps per turn\n"
       "/ro                 Toggle Read-Only hardware protection mode\n"
@@ -1236,11 +1528,13 @@ HandleSlashCommand (
   }
 
   if (AgentAsciiStriCmp (CmdLine, "/status") == 0) {
-    UINTN   UsedBytes = ComputeHistoryTotalBytes (Ctx);
-    UINTN   MaxBytes  = GetContextMaxBytes (Ctx);
-    UINTN   Pct       = (MaxBytes > 0) ? ((UsedBytes * 100U) / MaxBytes) : 0U;
-    UINT64  FreeNv    = 0;
-    UINT64  MaxVar    = 0;
+    UINTN   UsedBytes   = ComputeHistoryTotalBytes (Ctx);
+    UINTN   MaxBytes    = GetContextMaxBytes (Ctx);
+    UINTN   Pct         = (MaxBytes > 0) ? ((UsedBytes * 100U) / MaxBytes) : 0U;
+    UINTN   ActiveStart = GetActiveHistoryStartIdx (Ctx);
+    UINTN   ActiveMsgs  = (Ctx->HistoryCount > ActiveStart) ? (Ctx->HistoryCount - ActiveStart) : 0U;
+    UINT64  FreeNv      = 0;
+    UINT64  MaxVar      = 0;
     CHAR8   Msg[384];
 
     AgentSessionQueryNvramSpace (&FreeNv, &MaxVar);
@@ -1248,15 +1542,16 @@ HandleSlashCommand (
       Msg,
       sizeof (Msg),
       "Model      : %a (Reasoning: %a)\n"
-      "Context    : %u / %u KB (%u%%) | Msgs: %u | Compacts: %u | AutoCompact: %a\n"
+      "Context    : %u / %u KB (%u%%) | Active: %u / Total: %u | Compacts: %u | AutoCompact: %a\n"
       "Tokens     : %lu | MaxSteps: %u | ReadOnly: %a | AutoApprove: %a\n"
-      "NVRAM Slot : #%u (AiAgentSess%u) | Free NVRAM: %lu KB | MaxVar: %lu KB",
+      "Session    : #%u (ESP slot%u.uas) | Free NVRAM: %lu KB | MaxVar: %lu KB",
       Ctx->Config.Model,
       AgentReasoningEffortLabel (Ctx->Config.ReasoningEffort),
       (UINT32)((UsedBytes + 1023U) / 1024U),
       Ctx->Config.ContextMaxKb,
       (UINT32)Pct,
-      (UINT32)Ctx->HistoryCount,
+      (UINT32)ActiveMsgs,
+      (UINT32)((Ctx->HistoryCount > 0) ? (Ctx->HistoryCount - 1U) : 0U),
       Ctx->CompactCount,
       Ctx->Config.AutoCompact ? "ON" : "OFF",
       Ctx->SessionTotalTokens,
@@ -1264,7 +1559,7 @@ HandleSlashCommand (
       Ctx->Config.ReadOnlyMode ? "ON" : "OFF",
       AgentUiGetAutoApprove () ? "ON" : "OFF",
       (UINT32)(Ctx->ActiveSessionSlot + 1U),
-      (UINT32)Ctx->ActiveSessionSlot,
+      (UINT32)(Ctx->ActiveSessionSlot + 1U),
       FreeNv / 1024ULL,
       MaxVar / 1024ULL
       );
@@ -1309,7 +1604,7 @@ HandleSlashCommand (
         }
       }
 
-      AgentStrBufAppend (&Out, "Use '/resume' (popup picker), '/resume <1|2|3|last>', or '/resume delete <1|2|3|all>'.");
+      AgentStrBufAppend (&Out, "Use '/resume' (popup picker), '/resume <1-12|last>', or '/resume delete <1-12|all>'.");
       AgentUiAppendMessage (MSG_SYSTEM, "SESSIONS", Out.Data);
       AgentStrBufFree (&Out);
     }
@@ -1333,17 +1628,25 @@ HandleSlashCommand (
 
       if ((AgentAsciiStriCmp (DelArg, "all") == 0) || (*DelArg == '\0')) {
         AgentSessionDeleteAll ();
+        ResetCurrentSessionInMemory (Ctx);
+        Ctx->ActiveSessionSlot = 0;
         SyncSessionsToUi (Ctx);
-        AgentUiAppendMessage (MSG_SYSTEM, "RESUME", "Deleted all saved sessions from NVRAM.");
-      } else if ((*DelArg >= '1') && (*DelArg <= '3') && (DelArg[1] == '\0')) {
-        UINTN       Slot = (UINTN)(*DelArg - '1');
-        EFI_STATUS  DelSt = AgentSessionDeleteSlot (Slot);
-        CHAR8       Msg[96];
-        SyncSessionsToUi (Ctx);
-        AsciiSPrint (Msg, sizeof (Msg), "Delete slot #%u -> %r", (UINT32)(Slot + 1U), DelSt);
-        AgentUiAppendMessage (EFI_ERROR (DelSt) ? MSG_ERROR : MSG_SYSTEM, "RESUME", Msg);
+        AgentUiAppendMessage (MSG_SYSTEM, "RESUME", "Deleted all saved sessions and cleared active chat.");
       } else {
-        AgentUiAppendMessage (MSG_ERROR, "RESUME", "Usage: /resume delete <1|2|3|all>");
+        UINTN  Slot = 0;
+        if (ParseSessionSlotArg (DelArg, &Slot)) {
+          EFI_STATUS  DelSt = AgentSessionDeleteSlot (Slot);
+          CHAR8       Msg[128];
+          if (Slot == Ctx->ActiveSessionSlot) {
+            ResetCurrentSessionInMemory (Ctx);
+          }
+
+          SyncSessionsToUi (Ctx);
+          AsciiSPrint (Msg, sizeof (Msg), "Delete slot #%u -> %r", (UINT32)(Slot + 1U), DelSt);
+          AgentUiAppendMessage (EFI_ERROR (DelSt) ? MSG_ERROR : MSG_SYSTEM, "RESUME", Msg);
+        } else {
+          AgentUiAppendMessage (MSG_ERROR, "RESUME", "Usage: /resume delete <1-12|all>");
+        }
       }
 
       return;
@@ -1383,6 +1686,7 @@ HandleSlashCommand (
             return;
           }
 
+          SortSessionsNewestFirst (Slots, SlotCount, Ctx->ActiveSessionSlot);
           if (AgentSessionFindLatestSlot (&LatestSlot, NULL)) {
             for (S = 0; S < SlotCount; S++) {
               if (Slots[S].Slot == LatestSlot) {
@@ -1397,8 +1701,21 @@ HandleSlashCommand (
             return;
           }
 
+          if (Action == UI_SESSION_DELETE_ALL) {
+            AgentSessionDeleteAll ();
+            ResetCurrentSessionInMemory (Ctx);
+            Ctx->ActiveSessionSlot = 0;
+            SyncSessionsToUi (Ctx);
+            AgentUiAppendMessage (MSG_SYSTEM, "RESUME", "Deleted all saved sessions and cleared active chat.");
+            return;
+          }
+
           if (Action == UI_SESSION_DELETE) {
             (VOID)AgentSessionDeleteSlot (TargetSlot);
+            if (TargetSlot == Ctx->ActiveSessionSlot) {
+              ResetCurrentSessionInMemory (Ctx);
+            }
+
             SyncSessionsToUi (Ctx);
             DeletedAny = TRUE;
             continue;
@@ -1408,13 +1725,11 @@ HandleSlashCommand (
         }
       } else if (AgentAsciiStriCmp (Arg, "last") == 0) {
         if (!AgentSessionFindLatestSlot (&TargetSlot, &Info)) {
-          AgentUiAppendMessage (MSG_ERROR, "RESUME", "No saved session found in NVRAM.");
+          AgentUiAppendMessage (MSG_ERROR, "RESUME", "No saved session found.");
           return;
         }
-      } else if ((*Arg >= '1') && (*Arg <= '3') && (Arg[1] == '\0')) {
-        TargetSlot = (UINTN)(*Arg - '1');
-      } else {
-        AgentUiAppendMessage (MSG_ERROR, "RESUME", "Usage: /resume [1|2|3|last|list|delete <1|2|3|all>]");
+      } else if (!ParseSessionSlotArg (Arg, &TargetSlot)) {
+        AgentUiAppendMessage (MSG_ERROR, "RESUME", "Usage: /resume [1-12|last|list|delete <1-12|all>]");
         return;
       }
 
@@ -1546,22 +1861,13 @@ HandleSlashCommand (
     CHAR8  Msg[160];
 
     AutoSaveSessionIfNeeded (Ctx);
-    Ctx->ActiveSessionSlot = (Ctx->ActiveSessionSlot + 1U) % AGENT_SESSION_MAX_SLOTS;
-    for (Idx = 1; Idx < Ctx->HistoryCount; Idx++) {
-      AgentLlmFreeMessage (&Ctx->History[Idx]);
-    }
-
-    Ctx->HistoryCount          = 1;
-    Ctx->SessionTotalTokens    = 0;
-    Ctx->CompactCount          = 0;
-    Ctx->LastUserPrompt[0]     = '\0';
-    Ctx->CustomSessionTitle[0] = '\0';
+    Ctx->ActiveSessionSlot = AgentSessionPickNextSlot ();
+    ResetCurrentSessionInMemory (Ctx);
     SyncSessionsToUi (Ctx);
-    AgentUiClearMessages ();
     AsciiSPrint (
       Msg,
       sizeof (Msg),
-      "Started new session (slot #%u). Previous session kept in NVRAM.",
+      "Started new session (slot #%u). Previous session kept in history.",
       (UINT32)(Ctx->ActiveSessionSlot + 1U)
       );
     AgentUiAppendMessage (MSG_SYSTEM, "NEW SESSION", Msg);
@@ -1586,7 +1892,6 @@ HandleSlashCommand (
 
     Report[0] = '\0';
     if (CompactConversationHistory (Ctx, Focus, TRUE, TRUE, Report, sizeof (Report))) {
-      ReplayHistoryToUi (Ctx);
       AgentUiAppendMessage (MSG_SYSTEM, "COMPACT", Report);
       AutoSaveSessionIfNeeded (Ctx);
     } else {
@@ -1606,19 +1911,22 @@ HandleSlashCommand (
     }
 
     if (*Arg == '\0') {
-      UINTN  UsedBytes = ComputeHistoryTotalBytes (Ctx);
-      UINTN  MaxBytes  = GetContextMaxBytes (Ctx);
-      UINTN  Pct       = (MaxBytes > 0) ? ((UsedBytes * 100U) / MaxBytes) : 0U;
+      UINTN  UsedBytes   = ComputeHistoryTotalBytes (Ctx);
+      UINTN  MaxBytes    = GetContextMaxBytes (Ctx);
+      UINTN  Pct         = (MaxBytes > 0) ? ((UsedBytes * 100U) / MaxBytes) : 0U;
+      UINTN  ActiveStart = GetActiveHistoryStartIdx (Ctx);
+      UINTN  ActiveMsgs  = (Ctx->HistoryCount > ActiveStart) ? (Ctx->HistoryCount - ActiveStart) : 0U;
       CHAR8  Msg[192];
       AsciiSPrint (
         Msg,
         sizeof (Msg),
-        "Context usage: %u / %u KB (%u%%), %u msgs, Compacts: %u, AutoCompact: %a\n"
+        "Context usage: %u / %u KB (%u%%), active %u / total %u msgs, Compacts: %u, AutoCompact: %a\n"
         "Set via '/context <8..512>' or '/context auto <on|off>'.",
         (UINT32)((UsedBytes + 1023U) / 1024U),
         Ctx->Config.ContextMaxKb,
         (UINT32)Pct,
-        (UINT32)Ctx->HistoryCount,
+        (UINT32)ActiveMsgs,
+        (UINT32)((Ctx->HistoryCount > 0) ? (Ctx->HistoryCount - 1U) : 0U),
         Ctx->CompactCount,
         Ctx->Config.AutoCompact ? "ON" : "OFF"
         );
@@ -1679,6 +1987,32 @@ HandleSlashCommand (
 
     ReplayHistoryToUi (Ctx);
     AgentCoreProcessInput (Ctx, RetryPrompt);
+    return;
+  }
+
+  if (AgentAsciiStriCmp (CmdLine, "/continue") == 0) {
+    CONST LLM_MESSAGE  *Last;
+
+    if (Ctx->HistoryCount <= 1) {
+      AgentUiAppendMessage (MSG_ERROR, "CONTINUE", "Nothing to continue.");
+      return;
+    }
+
+    Last = &Ctx->History[Ctx->HistoryCount - 1];
+    if ((Last->Role == LLM_ROLE_ASSISTANT) && (Last->ToolCallCount == 0)) {
+      AgentUiAppendMessage (MSG_SYSTEM, "CONTINUE", "Last turn already finished; send a new prompt or use /retry.");
+      return;
+    }
+
+    if (!EnsureApiKeyReady (Ctx)) {
+      return;
+    }
+
+    Ctx->RecentCallCount = 0;
+    Ctx->RecentCallWrite = 0;
+    ZeroMem (Ctx->RecentCalls, sizeof (Ctx->RecentCalls));
+    AgentUiAppendMessage (MSG_SYSTEM, "CONTINUE", "Resuming turn from saved tool results...");
+    RunAgentReActLoop (Ctx);
     return;
   }
 
@@ -2798,6 +3132,19 @@ HandleSlashCommand (
   AgentUiAppendMessage (MSG_ERROR, "COMMAND", "Unknown slash command. Type /help for available commands.");
 }
 
+STATIC
+VOID
+EFIAPI
+OnTccStageUpdate (
+  IN CONST CHAR8  *StageText
+  )
+{
+  if ((StageText != NULL) && (*StageText != '\0')) {
+    AgentUiSetStatus (StageText, TRUE);
+    AgentUiRender ();
+  }
+}
+
 EFI_STATUS
 AgentCoreInit (
   OUT AGENT_CORE_CTX      *Ctx,
@@ -2812,6 +3159,7 @@ AgentCoreInit (
   CopyMem (&Ctx->Config, Config, sizeof (AGENT_CONFIG));
   CopyAsciiSafeCore (Ctx->DefaultSystemPrompt, sizeof (Ctx->DefaultSystemPrompt), Config->SystemPrompt);
   AgentPolicyInitFromConfig (&Ctx->Config);
+  AgentTccSetStageCallback (OnTccStageUpdate);
   LoadRulesMemoryAndSkills (Ctx);
   Ctx->ActiveSessionSlot = AgentSessionPickNextSlot ();
   SyncSessionsToUi (Ctx);
@@ -2832,6 +3180,7 @@ AgentCoreShutdown (
   }
 
   AutoSaveSessionIfNeeded (Ctx);
+  AgentTccSetStageCallback (NULL);
   AgentAuditShutdown ();
 
   if (Ctx->RulesText != NULL) {
@@ -2857,18 +3206,6 @@ AgentCoreProcessInput (
   IN     CONST CHAR8     *UserInput
   )
 {
-  UINT32                Step;
-  LLM_CHAT_RESULT       LlmRes;
-  EFI_STATUS            Status;
-  CHAR8                 StatusBuf[64];
-  UINTN                 Idx;
-  CONST AGENT_TOOL_DEF  *Def;
-  AGENT_STRBUF          ToolOut;
-  CHAR8                 TitleBuf[96];
-  BOOLEAN               StoppedByUser = FALSE;
-  UINT32                ConsecLoopGuards = 0;
-  BOOLEAN               LoopBreakerTripped = FALSE;
-
   if ((Ctx == NULL) || (UserInput == NULL) || (*UserInput == '\0')) {
     return;
   }
@@ -2886,6 +3223,19 @@ AgentCoreProcessInput (
   AppendHistoryMessage (Ctx, LLM_ROLE_USER, UserInput, NULL, NULL, NULL, 0);
   SaveSessionCheckpoint (Ctx, TRUE);
 
+  if (!EnsureApiKeyReady (Ctx)) {
+    return;
+  }
+
+  RunAgentReActLoop (Ctx);
+}
+
+STATIC
+BOOLEAN
+EnsureApiKeyReady (
+  IN AGENT_CORE_CTX  *Ctx
+  )
+{
   if (Ctx->Config.ApiKey[0] == '\0') {
     BOOLEAN  IsLocal = (AgentAsciiStriStr (Ctx->Config.ApiUrl, "10.0.2.2") != NULL) ||
                        (AgentAsciiStriStr (Ctx->Config.ApiUrl, "127.0.0.1") != NULL) ||
@@ -2898,9 +3248,30 @@ AgentCoreProcessInput (
         "api_key is empty in \\EFI\\AiAgent\\agent.ini. Edit agent.ini to call public HTTPS APIs, "
         "or use /run <tool> to inspect hardware offline."
         );
-      return;
+      return FALSE;
     }
   }
+
+  return TRUE;
+}
+
+STATIC
+VOID
+RunAgentReActLoop (
+  IN OUT AGENT_CORE_CTX  *Ctx
+  )
+{
+  UINT32                Step;
+  LLM_CHAT_RESULT       LlmRes;
+  EFI_STATUS            Status;
+  CHAR8                 StatusBuf[64];
+  UINTN                 Idx;
+  CONST AGENT_TOOL_DEF  *Def;
+  AGENT_STRBUF          ToolOut;
+  CHAR8                 TitleBuf[96];
+  BOOLEAN               StoppedByUser = FALSE;
+  UINT32                ConsecLoopGuards = 0;
+  BOOLEAN               LoopBreakerTripped = FALSE;
 
   for (Step = 1; Step <= Ctx->Config.MaxSteps; Step++) {
     if (AgentUiPollCancel (NULL)) {
@@ -2928,16 +3299,21 @@ AgentCoreProcessInput (
     ZeroMem (&LlmRes, sizeof (LlmRes));
     {
       STREAM_UI_CTX  StreamCtx;
+      LLM_MESSAGE    *LlmSlice  = NULL;
+      UINTN          SliceCount = 0;
+
       ZeroMem (&StreamCtx, sizeof (StreamCtx));
       StreamCtx.Model = Ctx->Config.Model;
       if (Ctx->Config.StreamEnabled) {
         gBS->CreateEvent (EVT_TIMER, 0, NULL, NULL, &StreamCtx.RenderTimer);
       }
+
+      LlmSlice = BuildActiveLlmSlice (Ctx, &SliceCount);
       AgentUiSetBusyPump (TRUE);
       Status = AgentLlmChatStream (
                  &Ctx->Config,
-                 Ctx->History,
-                 Ctx->HistoryCount,
+                 (LlmSlice != NULL) ? LlmSlice : Ctx->History,
+                 (LlmSlice != NULL) ? SliceCount : Ctx->HistoryCount,
                  OnHttpStageUpdate,
                  AgentUiPollCancel,
                  NULL,
@@ -2947,6 +3323,9 @@ AgentCoreProcessInput (
                  &LlmRes
                  );
       AgentUiSetBusyPump (FALSE);
+      if (LlmSlice != NULL) {
+        FreePool (LlmSlice);
+      }
       if (StreamCtx.RenderTimer != NULL) {
         gBS->SetTimer (StreamCtx.RenderTimer, TimerCancel, 0);
         gBS->CloseEvent (StreamCtx.RenderTimer);
@@ -2974,11 +3353,26 @@ AgentCoreProcessInput (
         {
           StoppedByUser = TRUE;
         } else {
+          CHAR8        ErrDisp[640];
+          CONST CHAR8  *RawErr = (LlmRes.ErrorMessage[0] != '\0') ? LlmRes.ErrorMessage : "Request failed";
+
+          if (AgentAsciiStriStr (RawErr, "/continue") != NULL) {
+            AsciiSPrint (ErrDisp, sizeof (ErrDisp), "%a", RawErr);
+          } else {
+            AsciiSPrint (
+              ErrDisp,
+              sizeof (ErrDisp),
+              "%a\nTip: use /continue to resume without re-running tools, or /retry to restart.",
+              RawErr
+              );
+          }
+
           AgentUiAppendMessage (
             MSG_ERROR,
             "LLM ERROR",
-            (LlmRes.ErrorMessage[0] != '\0') ? LlmRes.ErrorMessage : "Request failed"
+            ErrDisp
             );
+          SaveSessionCheckpoint (Ctx, FALSE);
         }
 
         AgentLlmFreeResult (&LlmRes);
@@ -3058,7 +3452,8 @@ AgentCoreProcessInput (
 
       Def = AgentToolsFind (Tc->Name);
       AgentUiSetActiveTool (Tc->Name);
-      AgentUiSetStatus ("Executing tool...", TRUE);
+      AsciiSPrint (StatusBuf, sizeof (StatusBuf), "Executing %a...", (Tc->Name != NULL) ? Tc->Name : "tool");
+      AgentUiSetStatus (StatusBuf, TRUE);
       AgentUiRender ();
 
       if (EFI_ERROR (AgentStrBufInit (&ToolOut, 512))) {
@@ -3108,9 +3503,23 @@ AgentCoreProcessInput (
         {
           AgentStrBufAppend (&ToolOut, "{\"error\":\"User denied tool execution\"}");
         } else {
-          EFI_STATUS  ExecSt       = AgentToolsExecute (Tc->Name, Tc->ArgumentsJson, &ToolOut);
-          BOOLEAN     HadErr       = EFI_ERROR (ExecSt) || ((ToolOut.Data != NULL) && (AgentAsciiStrStr (ToolOut.Data, "\"error\":") != NULL));
-          BOOLEAN     MutatedState = (Def->Safety != TOOL_SAFE_READONLY);
+          BOOLEAN     CanPumpTool  = (AgentAsciiStriCmp (Tc->Name, "efi_run") != 0) &&
+                                     (AgentAsciiStriCmp (Tc->Name, "c_compile") != 0);
+          EFI_STATUS  ExecSt;
+          BOOLEAN     HadErr;
+          BOOLEAN     MutatedState;
+
+          if (CanPumpTool) {
+            AgentUiSetBusyPump (TRUE);
+          }
+
+          ExecSt = AgentToolsExecute (Tc->Name, Tc->ArgumentsJson, &ToolOut);
+          if (CanPumpTool) {
+            AgentUiSetBusyPump (FALSE);
+          }
+
+          HadErr       = EFI_ERROR (ExecSt) || ((ToolOut.Data != NULL) && (AgentAsciiStrStr (ToolOut.Data, "\"error\":") != NULL));
+          MutatedState = (Def->Safety != TOOL_SAFE_READONLY);
           CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, TRUE, HadErr, MutatedState);
           if ((AgentAsciiStriCmp (Tc->Name, "memory_save") == 0) && !HadErr) {
             LoadRulesMemoryAndSkills (Ctx);
@@ -3167,18 +3576,25 @@ AgentCoreProcessInput (
 
       AppendHistoryMessage (Ctx, LLM_ROLE_USER, SummaryHint, NULL, NULL, NULL, 0);
       ZeroMem (&LlmRes, sizeof (LlmRes));
-      AgentUiSetBusyPump (TRUE);
-      Status = AgentLlmChatEx (
-                 &Ctx->Config,
-                 Ctx->History,
-                 Ctx->HistoryCount,
-                 OnHttpStageUpdate,
-                 AgentUiPollCancel,
-                 NULL,
-                 FALSE,
-                 &LlmRes
-                 );
-      AgentUiSetBusyPump (FALSE);
+      {
+        UINTN        SliceCount = 0;
+        LLM_MESSAGE  *LlmSlice  = BuildActiveLlmSlice (Ctx, &SliceCount);
+        AgentUiSetBusyPump (TRUE);
+        Status = AgentLlmChatEx (
+                   &Ctx->Config,
+                   (LlmSlice != NULL) ? LlmSlice : Ctx->History,
+                   (LlmSlice != NULL) ? SliceCount : Ctx->HistoryCount,
+                   OnHttpStageUpdate,
+                   AgentUiPollCancel,
+                   NULL,
+                   FALSE,
+                   &LlmRes
+                   );
+        AgentUiSetBusyPump (FALSE);
+        if (LlmSlice != NULL) {
+          FreePool (LlmSlice);
+        }
+      }
 
       if (LlmRes.TotalTokens > 0) {
         Ctx->SessionTotalTokens += (UINT64)LlmRes.TotalTokens;

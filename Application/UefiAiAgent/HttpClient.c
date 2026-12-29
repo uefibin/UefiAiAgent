@@ -2135,6 +2135,45 @@ AgentHttpPostJson (
            );
 }
 
+STATIC
+UINT32
+ComputeElapsedSecSince (
+  IN CONST EFI_TIME  *StartTime,
+  IN BOOLEAN         StartValid
+  )
+{
+  EFI_TIME  Now;
+  UINT64    StartSec;
+  UINT64    NowSec;
+
+  if (!StartValid || (StartTime == NULL)) {
+    return 0;
+  }
+
+  ZeroMem (&Now, sizeof (Now));
+  if (EFI_ERROR (gRT->GetTime (&Now, NULL))) {
+    return 0;
+  }
+
+  if ((Now.Year != StartTime->Year) || (Now.Month != StartTime->Month)) {
+    return 0;
+  }
+
+  StartSec = (UINT64)StartTime->Day * 86400ULL +
+             (UINT64)StartTime->Hour * 3600ULL +
+             (UINT64)StartTime->Minute * 60ULL +
+             (UINT64)StartTime->Second;
+  NowSec   = (UINT64)Now.Day * 86400ULL +
+             (UINT64)Now.Hour * 3600ULL +
+             (UINT64)Now.Minute * 60ULL +
+             (UINT64)Now.Second;
+  if (NowSec < StartSec) {
+    return 0;
+  }
+
+  return (UINT32)(NowSec - StartSec);
+}
+
 EFI_STATUS
 AgentHttpPostJsonStream (
   IN  CONST AGENT_CONFIG     *Config,
@@ -2188,6 +2227,8 @@ AgentHttpPostJsonStream (
   BOOLEAN                       CbInstalled;
   EFI_EVENT                     OverallTimer;
   UINT32                        OverallSec;
+  EFI_TIME                      PostStartTime;
+  BOOLEAN                       HasStartTime;
   UINTN                         Attempt;
   BOOLEAN                       IsPlainHttp;
   BOOLEAN                       EffectiveTlsVerify;
@@ -2382,6 +2423,9 @@ AgentHttpPostJsonStream (
   if (EFI_ERROR (Status)) {
     goto Cleanup;
   }
+
+  ZeroMem (&PostStartTime, sizeof (PostStartTime));
+  HasStartTime = !EFI_ERROR (gRT->GetTime (&PostStartTime, NULL));
 
   for (Attempt = 0; Attempt < 4; Attempt++) {
     UserCancelled       = FALSE;
@@ -2758,27 +2802,106 @@ AgentHttpPostJsonStream (
       HeaderFailed = PrematureFin || (EFI_ERROR (Status) && (Status != EFI_CONNECTION_FIN) && (Status != EFI_HTTP_ERROR));
 
       if (HeaderFailed) {
+        BOOLEAN  NeedHttpSwapOnTimeout;
+
         FreeHttpHeadersArray (&RspMsg);
 
-        if (!EFI_ERROR (gBS->CheckEvent (OverallTimer))) {
+        NeedHttpSwapOnTimeout = (Status == EFI_TIMEOUT) &&
+                                !UsingEspHttpDxe &&
+                                !mHttpDxeSwapped &&
+                                (Attempt + 1 < 4);
+        if (NeedHttpSwapOnTimeout) {
+          NeedRetryAttempt    = TRUE;
+          SwapHttpBeforeRetry = TRUE;
+          SwapHttpReason      = "Firmware HttpDxe header timeout";
+          AttemptErrStatus    = Status;
+        } else if (!EFI_ERROR (gBS->CheckEvent (OverallTimer))) {
           if (Status == EFI_TIMEOUT) {
-            AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "HTTP Response header timed out (%us)", OverallSec);
+            UINT32  ElapsedSec = ComputeElapsedSecSince (&PostStartTime, HasStartTime);
+            if (!UsingEspHttpDxe) {
+              if (ElapsedSec > 0) {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us/%us, fw HttpDxe; try /swaphttp or /continue)",
+                  ElapsedSec,
+                  OverallSec
+                  );
+              } else {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us limit, fw HttpDxe; try /swaphttp or /continue)",
+                  OverallSec
+                  );
+              }
+            } else {
+              if (ElapsedSec > 0) {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us/%us; try /continue or /stream on)",
+                  ElapsedSec,
+                  OverallSec
+                  );
+              } else {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us limit; try /continue or /stream on)",
+                  OverallSec
+                  );
+              }
+            }
           } else {
             AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "HTTP Response header failed: %r", Status);
           }
 
           goto Cleanup;
-        }
-
-        SwapHttpBeforeRetry = FALSE;
-        if ((Attempt + 1 < 4) &&
-            (IsRetryableHttpTransportError (Status, IsPlainHttp) || PrematureFin))
+        } else if ((Attempt + 1 < 4) &&
+                   (IsRetryableHttpTransportError (Status, IsPlainHttp) || PrematureFin))
         {
-          NeedRetryAttempt = TRUE;
-          AttemptErrStatus = Status;
+          SwapHttpBeforeRetry = FALSE;
+          NeedRetryAttempt    = TRUE;
+          AttemptErrStatus    = Status;
         } else {
           if (Status == EFI_TIMEOUT) {
-            AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "HTTP Response header timed out (%us)", OverallSec);
+            UINT32  ElapsedSec = ComputeElapsedSecSince (&PostStartTime, HasStartTime);
+            if (!UsingEspHttpDxe) {
+              if (ElapsedSec > 0) {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us/%us, fw HttpDxe; try /swaphttp or /continue)",
+                  ElapsedSec,
+                  OverallSec
+                  );
+              } else {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us limit, fw HttpDxe; try /swaphttp or /continue)",
+                  OverallSec
+                  );
+              }
+            } else {
+              if (ElapsedSec > 0) {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us/%us; try /continue or /stream on)",
+                  ElapsedSec,
+                  OverallSec
+                  );
+              } else {
+                AsciiSPrint (
+                  Response->ErrorDetail,
+                  sizeof (Response->ErrorDetail),
+                  "HTTP Response header timed out (%us limit; try /continue or /stream on)",
+                  OverallSec
+                  );
+              }
+            }
           } else {
             AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "HTTP Response start failed: %r", Status);
           }
@@ -2889,6 +3012,18 @@ AgentHttpPostJsonStream (
           BOOLEAN  MsgDone = (IdentityMode && (Received >= ContentLen)) ||
                              (!IdentityMode && HttpIsMessageComplete (MsgParser));
           BOOLEAN  HasData = (BodyBuf.Length > 0) || (ParserCtx.StreamedBytes > 0);
+          if (!UsingEspHttpDxe &&
+              !mHttpDxeSwapped &&
+              !HasData &&
+              (Attempt + 1 < 4))
+          {
+            NeedRetryAttempt    = TRUE;
+            SwapHttpBeforeRetry = TRUE;
+            SwapHttpReason      = "Firmware HttpDxe body timeout";
+            AttemptErrStatus    = Status;
+            break;
+          }
+
           if (IsPlainHttp) {
             if (!EFI_ERROR (gBS->CheckEvent (OverallTimer))) {
               if (HasData) {
@@ -3003,6 +3138,19 @@ AgentHttpPostJsonStream (
         }
 
         if (Status == EFI_TIMEOUT) {
+          if (!UsingEspHttpDxe &&
+              !mHttpDxeSwapped &&
+              (BodyBuf.Length == 0) &&
+              (ParserCtx.StreamedBytes == 0) &&
+              (Attempt + 1 < 4))
+          {
+            NeedRetryAttempt    = TRUE;
+            SwapHttpBeforeRetry = TRUE;
+            SwapHttpReason      = "Firmware HttpDxe body timeout";
+            AttemptErrStatus    = Status;
+            break;
+          }
+
           if (IsPlainHttp && EFI_ERROR (gBS->CheckEvent (OverallTimer))) {
             continue;
           }
@@ -3187,6 +3335,11 @@ AgentHttpPostJsonStream (
 
         SwapSt = TrySwapFirmwareHttpDxe (SavedCtrlHandle, (SwapHttpReason != NULL) ? SwapHttpReason : "Firmware HttpDxe fallback");
         NetDbgLine ("[HTTP] HttpDxe swap -> %r; retrying POST (NextAttempt=%u)", SwapSt, (UINT32)(Attempt + 1));
+        if (!EFI_ERROR (SwapSt)) {
+          gBS->SetTimer (OverallTimer, TimerRelative, (UINT64)OverallSec * 10000000ULL);
+          ZeroMem (&PostStartTime, sizeof (PostStartTime));
+          HasStartTime = !EFI_ERROR (gRT->GetTime (&PostStartTime, NULL));
+        }
       } else if (SwapTlsBeforeRetry) {
         SwapSt = TrySwapFirmwareTlsDxe ("Firmware TlsDxe configure/session unsupported");
         NetDbgLine ("[HTTP] TlsDxe swap -> %r; retrying POST (NextAttempt=%u)", SwapSt, (UINT32)(Attempt + 1));

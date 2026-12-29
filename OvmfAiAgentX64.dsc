@@ -24,7 +24,7 @@
 
 [PcdsFixedAtBuild]
   # Default NetworkPkg PcdHttpIoTimeout is 5000ms (5s), too short for long LLM inference.
-  gEfiNetworkPkgTokenSpaceGuid.PcdHttpIoTimeout|120000
+  gEfiNetworkPkgTokenSpaceGuid.PcdHttpIoTimeout|300000
 
 [Components]
   MdeModulePkg/Bus/Isa/Ps2MouseDxe/Ps2MouseDxe.inf
