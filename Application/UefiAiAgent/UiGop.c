@@ -10,6 +10,7 @@
 #include "AgentStrings.h"
 #include "UiDraw.h"
 #include "UiIme.h"
+#include "Touchpad.h"
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/SimpleTextInEx.h>
 #include <Protocol/SimplePointer.h>
@@ -103,8 +104,34 @@ typedef enum {
   HIT_MODAL_BACKDROP,
   HIT_MODAL_BODY,
   HIT_MODAL_CLOSE,
-  HIT_WELCOME_PROMPT
+  HIT_WELCOME_PROMPT,
+  HIT_CTX_ITEM
 } UI_HIT_ACTION;
+
+typedef enum {
+  CTX_TARGET_CHAT = 0,
+  CTX_TARGET_INPUT
+} UI_CTX_TARGET;
+
+typedef enum {
+  CTX_ACT_NONE = 0,
+  CTX_ACT_COPY_MSG,
+  CTX_ACT_COPY_INPUT,
+  CTX_ACT_PASTE,
+  CTX_ACT_CLEAR_INPUT,
+  CTX_ACT_TOGGLE_IME,
+  CTX_ACT_SCROLL_BOTTOM,
+  CTX_ACT_NATURAL_SCROLL,
+  CTX_ACT_TOGGLE_THEME,
+  CTX_ACT_EXPORT,
+  CTX_ACT_CLEAR_CHAT
+} UI_CTX_ACTION;
+
+typedef struct {
+  INT32  YTop;
+  INT32  YBot;
+  INT32  MsgIdx;
+} UI_MSG_HIT;
 
 typedef enum {
   UI_INFO_MODAL_NONE = 0,
@@ -210,20 +237,54 @@ typedef struct {
   UINTN                           InputViewOffset;
   INT32                           InputTextX;
 
-  // Native UEFI pointer state (USB Tablet + AbsolutePointer + SimplePointer)
+  // Native UEFI pointer state (USB Tablet + ConSplitter pointers + I2C Precision Touchpad)
   UI_USB_TABLET                   UsbTablet;
-  EFI_ABSOLUTE_POINTER_PROTOCOL   *AbsPtrs[UI_MAX_POINTERS];
-  UINTN                           AbsPtrCount;
-  EFI_SIMPLE_POINTER_PROTOCOL     *RelPtrs[UI_MAX_POINTERS];
-  UINTN                           RelPtrCount;
+  EFI_SIMPLE_POINTER_PROTOCOL     *Mouse;
+  EFI_HANDLE                      UsbWheelMouse;
+  EFI_ABSOLUTE_POINTER_PROTOCOL   *AbsMouse;
   BOOLEAN                         HasMouse;
   INT32                           MouseX;
   INT32                           MouseY;
+  UINT32                          LastMouseW;
+  UINT32                          LastMouseH;
+  BOOLEAN                         MixedContact;
+  BOOLEAN                         IgnoreTouch;
   BOOLEAN                         UsbBtnDown;
   BOOLEAN                         AbsBtnDown;
   BOOLEAN                         RelBtnDown;
+  BOOLEAN                         PadBtnDown;
+  BOOLEAN                         PadSuppress;
+  BOOLEAN                         UsbRightDown;
+  BOOLEAN                         AbsRightDown;
+  BOOLEAN                         RelRightDown;
+  BOOLEAN                         PadRightPulse;
   BOOLEAN                         MouseDown;
   BOOLEAN                         PrevMouseDown;
+  BOOLEAN                         RightDown;
+  BOOLEAN                         PrevRightDown;
+  BOOLEAN                         TouchpadNaturalScroll;
+  BOOLEAN                         PadTriedAfterNet;
+  EFI_EVENT                       PadTickTimer;
+  volatile UINT32                 PadTickMs;
+  INT64                           RelRemX;
+  INT64                           RelRemY;
+  CHAR8                           Clipboard[1024];
+  BOOLEAN                         CtxMenuOpen;
+  INT32                           CtxMenuX;
+  INT32                           CtxMenuY;
+  UINT8                           CtxMenuTarget;
+  INT32                           CtxMenuMsgIdx;
+  UINTN                           CtxMenuSel;
+  INT32                           ImePopX;
+  INT32                           ImePopY;
+  INT32                           ImePopW;
+  INT32                           ImePopH;
+  INT32                           CompX;
+  INT32                           CompY;
+  INT32                           CompW;
+  INT32                           CompH;
+  UI_MSG_HIT                      MsgHits[64];
+  UINTN                           MsgHitCount;
 
   // Clickable hit-test regions & hover state
   UI_HIT_RECT                     HitRects[UI_MAX_HIT_RECTS];
@@ -1167,7 +1228,6 @@ InitUsbTabletPointer (
     EFI_USB_DEVICE_DESCRIPTOR     DevDesc;
     EFI_USB_INTERFACE_DESCRIPTOR  IfDesc;
     BOOLEAN                       IsQemuTablet;
-    BOOLEAN                       IsHidAbsFallback;
     UINT8                         EpIdx;
 
     if (EFI_ERROR (gBS->HandleProtocol (UsbHandles[Idx], &gEfiUsbIoProtocolGuid, (VOID **)&UsbIo)) || (UsbIo == NULL)) {
@@ -1182,10 +1242,10 @@ InitUsbTabletPointer (
       continue;
     }
 
-    // QEMU usb-tablet: VID 0x0627, PID 0x0001, HID class 0x03 non-boot interface
-    IsQemuTablet     = (DevDesc.IdVendor == 0x0627) && (DevDesc.IdProduct == 0x0001) && (IfDesc.InterfaceClass == 0x03);
-    IsHidAbsFallback = (IfDesc.InterfaceClass == 0x03) && (IfDesc.InterfaceSubClass == 0x00) && (IfDesc.InterfaceProtocol == 0x00);
-    if (!IsQemuTablet && !IsHidAbsFallback) {
+    // Match strictly QEMU usb-tablet (VID 0x0627, PID 0x0001, HID class 0x03)
+    // so real laptop USB HID devices are never hijacked.
+    IsQemuTablet = (DevDesc.IdVendor == 0x0627) && (DevDesc.IdProduct == 0x0001) && (IfDesc.InterfaceClass == 0x03);
+    if (!IsQemuTablet) {
       continue;
     }
 
@@ -1196,8 +1256,7 @@ InitUsbTabletPointer (
       }
 
       if (((EpDesc.Attributes & 0x03) == USB_ENDPOINT_INTERRUPT) &&
-          ((EpDesc.EndpointAddress & USB_ENDPOINT_DIR_IN) != 0) &&
-          (IsQemuTablet || (EpDesc.MaxPacketSize == 6)))
+          ((EpDesc.EndpointAddress & USB_ENDPOINT_DIR_IN) != 0))
       {
         UINTN  Interval = (UINTN)EpDesc.Interval;
         if (Interval < 1) {
@@ -1243,88 +1302,304 @@ InitUsbTabletPointer (
 
 STATIC
 VOID
-InitPointers (
+CopyUtf8Safe (
+  OUT CHAR8        *Dst,
+  IN  UINTN        DstSize,
+  IN  CONST CHAR8  *Src
+  )
+{
+  UINTN  Len;
+
+  if ((Dst == NULL) || (DstSize == 0)) {
+    return;
+  }
+
+  if (Src == NULL) {
+    Dst[0] = '\0';
+    return;
+  }
+
+  Len = AsciiStrLen (Src);
+  if (Len >= DstSize) {
+    Len = DstSize - 1;
+    while ((Len > 0) && (((UINT8)Src[Len] & 0xC0U) == 0x80U)) {
+      Len--;
+    }
+  }
+
+  if (Len > 0) {
+    CopyMem (Dst, Src, Len);
+  }
+
+  Dst[Len] = '\0';
+}
+
+STATIC
+INT32
+MoveAxisSmooth (
+  IN     INT32   Position,
+  IN     INT32   Delta,
+  IN     UINT64  Resolution,
+  IN     INT32   Width,
+  IN     INT32   Limit,
+  IN OUT INT64   *Remainder
+  )
+{
+  INT64  Scale;
+  INT64  Total;
+  INT64  Next;
+
+  Scale = ((Resolution == 0) || (Resolution > 0xFFFFFFFFULL)) ? (INT64)Width : ((INT64)Resolution * 100);
+  if (Scale < (INT64)Width) {
+    Scale = (INT64)Width;
+  }
+
+  Total = *Remainder + (INT64)Delta * (INT64)Width;
+  Next  = (INT64)Position + DivS64x64Remainder (Total, Scale, Remainder);
+  if ((Next <= 0) && (Total < 0)) {
+    *Remainder = 0;
+    return 0;
+  }
+
+  if ((Next >= (INT64)(Limit - 1)) && (Total > 0)) {
+    *Remainder = 0;
+    return Limit - 1;
+  }
+
+  return (INT32)Next;
+}
+
+STATIC
+VOID
+EFIAPI
+OnPadTickTimer (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  (VOID)Event;
+  (VOID)Context;
+  mUi.PadTickMs += 10U;
+}
+
+STATIC
+VOID
+StartPadTickTimerIfNeeded (
   VOID
   )
 {
-  EFI_STATUS  Status;
-  EFI_HANDLE  *Handles;
-  UINTN       Count;
-  UINTN       Idx;
-
-  mUi.AbsPtrCount   = 0;
-  mUi.RelPtrCount   = 0;
-  mUi.UsbBtnDown    = FALSE;
-  mUi.AbsBtnDown    = FALSE;
-  mUi.RelBtnDown    = FALSE;
-  mUi.MouseDown     = FALSE;
-  mUi.PrevMouseDown = FALSE;
-  mUi.HasMouse      = FALSE;
-
-  // 1. Bind native USB tablet (QEMU usb-tablet non-boot HID report) first.
-  InitUsbTabletPointer ();
-
-  // 2. Bind hardware AbsolutePointer handles, skipping ConSplitter's aggregate dummy handle.
-  Handles = NULL;
-  Count   = 0;
-  Status  = gBS->LocateHandleBuffer (ByProtocol, &gEfiAbsolutePointerProtocolGuid, NULL, &Count, &Handles);
-  if (!EFI_ERROR (Status) && (Handles != NULL)) {
-    for (Idx = 0; (Idx < Count) && (mUi.AbsPtrCount < UI_MAX_POINTERS); Idx++) {
-      EFI_ABSOLUTE_POINTER_PROTOCOL  *Abs = NULL;
-      if (Handles[Idx] == gST->ConsoleInHandle) {
-        continue;
-      }
-
-      if (!EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiAbsolutePointerProtocolGuid, (VOID **)&Abs)) &&
-          (Abs != NULL) &&
-          (Abs->Mode != NULL) &&
-          (Abs->Mode->AbsoluteMaxX > Abs->Mode->AbsoluteMinX) &&
-          (Abs->Mode->AbsoluteMaxY > Abs->Mode->AbsoluteMinY))
-      {
-        Abs->Reset (Abs, FALSE);
-        mUi.AbsPtrs[mUi.AbsPtrCount++] = Abs;
-      }
-    }
-
-    FreePool (Handles);
+  if (!PadActive ()) {
+    return;
   }
 
-  // 3. Bind hardware SimplePointer handles (PS/2 or USB boot mouse), skipping ConSplitter's dummy handle.
-  Handles = NULL;
-  Count   = 0;
-  Status  = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimplePointerProtocolGuid, NULL, &Count, &Handles);
-  if (!EFI_ERROR (Status) && (Handles != NULL)) {
-    for (Idx = 0; (Idx < Count) && (mUi.RelPtrCount < UI_MAX_POINTERS); Idx++) {
-      EFI_SIMPLE_POINTER_PROTOCOL  *Rel = NULL;
-      if (Handles[Idx] == gST->ConsoleInHandle) {
+  if (mUi.PadTickTimer == NULL) {
+    if (EFI_ERROR (gBS->CreateEvent (
+                          EVT_TIMER | EVT_NOTIFY_SIGNAL,
+                          TPL_CALLBACK,
+                          OnPadTickTimer,
+                          NULL,
+                          &mUi.PadTickTimer
+                          )))
+    {
+      mUi.PadTickTimer = NULL;
+      return;
+    }
+  }
+
+  gBS->SetTimer (mUi.PadTickTimer, TimerPeriodic, 100000); // 10ms
+}
+
+STATIC
+EFI_HANDLE
+FindUsbWheelMouse (
+  VOID
+  )
+{
+  EFI_HANDLE                   *Handles = NULL;
+  EFI_HANDLE                   Result   = NULL;
+  UINTN                        Count    = 0;
+  UINTN                        Idx;
+  EFI_USB_IO_PROTOCOL          *Usb;
+  EFI_SIMPLE_POINTER_PROTOCOL  *Pointer;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimplePointerProtocolGuid, NULL, &Count, &Handles)) ||
+      (Handles == NULL))
+  {
+    return NULL;
+  }
+
+  for (Idx = 0; Idx < Count; Idx++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiUsbIoProtocolGuid, (VOID **)&Usb))) {
+      continue;
+    }
+
+    if ((Result != NULL) ||
+        EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiSimplePointerProtocolGuid, (VOID **)&Pointer)) ||
+        (Pointer == NULL) ||
+        (Pointer->Mode == NULL) ||
+        (Pointer->Mode->ResolutionZ != 0))
+    {
+      Result = NULL;
+      break;
+    }
+
+    Result = Handles[Idx];
+  }
+
+  FreePool (Handles);
+  return Result;
+}
+
+STATIC
+VOID
+BindConsolePointers (
+  VOID
+  )
+{
+  EFI_SIMPLE_POINTER_PROTOCOL    *Rel     = NULL;
+  EFI_ABSOLUTE_POINTER_PROTOCOL  *Abs     = NULL;
+  EFI_HANDLE                     *Handles = NULL;
+  UINTN                          Count    = 0;
+  UINTN                          Idx;
+
+  // Bind SimplePointer from ConSplitter (gST->ConsoleInHandle) first so an
+  // unlinked OEM I2C touchpad driver is never double-polled while in Mode 3.
+  if ((gST->ConsoleInHandle != NULL) &&
+      !EFI_ERROR (gBS->HandleProtocol (gST->ConsoleInHandle, &gEfiSimplePointerProtocolGuid, (VOID **)&Rel)) &&
+      (Rel != NULL) &&
+      (Rel->Mode != NULL))
+  {
+    mUi.Mouse = Rel;
+  } else if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimplePointerProtocolGuid, NULL, &Count, &Handles)) &&
+             (Handles != NULL))
+  {
+    mUi.Mouse = NULL;
+    for (Idx = 0; Idx < Count; Idx++) {
+      if (PadOwnsHandle (Handles[Idx])) {
         continue;
       }
 
       if (!EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiSimplePointerProtocolGuid, (VOID **)&Rel)) &&
           (Rel != NULL) &&
-          (Rel->Mode != NULL) &&
-          ((Rel->Mode->ResolutionX > 0) || (Rel->Mode->ResolutionY > 0)))
+          (Rel->Mode != NULL))
       {
-        Rel->Reset (Rel, FALSE);
-        mUi.RelPtrs[mUi.RelPtrCount++] = Rel;
+        mUi.Mouse = Rel;
+        break;
       }
     }
 
     FreePool (Handles);
+  } else {
+    mUi.Mouse = NULL;
   }
 
-  mUi.HasMouse = (mUi.UsbTablet.UsbIo != NULL) || (mUi.AbsPtrCount > 0) || (mUi.RelPtrCount > 0);
-  if (mUi.HasMouse) {
+  // Bind AbsolutePointer from ConSplitter first; fallback excludes handles owned by PadPoll().
+  Handles = NULL;
+  Count   = 0;
+  if ((gST->ConsoleInHandle != NULL) &&
+      !EFI_ERROR (gBS->HandleProtocol (gST->ConsoleInHandle, &gEfiAbsolutePointerProtocolGuid, (VOID **)&Abs)) &&
+      (Abs != NULL) &&
+      (Abs->Mode != NULL))
+  {
+    mUi.AbsMouse = Abs;
+  } else if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiAbsolutePointerProtocolGuid, NULL, &Count, &Handles)) &&
+             (Handles != NULL))
+  {
+    mUi.AbsMouse = NULL;
+    for (Idx = 0; Idx < Count; Idx++) {
+      if (PadOwnsHandle (Handles[Idx])) {
+        continue;
+      }
+
+      if (!EFI_ERROR (gBS->HandleProtocol (Handles[Idx], &gEfiAbsolutePointerProtocolGuid, (VOID **)&Abs)) &&
+          (Abs != NULL) &&
+          (Abs->Mode != NULL))
+      {
+        mUi.AbsMouse = Abs;
+        break;
+      }
+    }
+
+    FreePool (Handles);
+  } else {
+    mUi.AbsMouse = NULL;
+  }
+
+  mUi.UsbWheelMouse = FindUsbWheelMouse ();
+}
+
+STATIC
+VOID
+ResetPointerStates (
+  VOID
+  )
+{
+  mUi.UsbBtnDown    = FALSE;
+  mUi.AbsBtnDown    = FALSE;
+  mUi.RelBtnDown    = FALSE;
+  mUi.PadBtnDown    = FALSE;
+  mUi.PadSuppress   = FALSE;
+  mUi.UsbRightDown  = FALSE;
+  mUi.AbsRightDown  = FALSE;
+  mUi.RelRightDown  = FALSE;
+  mUi.PadRightPulse = FALSE;
+  mUi.MixedContact  = FALSE;
+  mUi.IgnoreTouch   = FALSE;
+  mUi.MouseDown     = FALSE;
+  mUi.PrevMouseDown = FALSE;
+  mUi.RightDown     = FALSE;
+  mUi.PrevRightDown = FALSE;
+  mUi.RelRemX       = 0;
+  mUi.RelRemY       = 0;
+}
+
+STATIC
+VOID
+InitPointers (
+  VOID
+  )
+{
+  PAD_CONFIG  PadCfg;
+
+  mUi.Mouse         = NULL;
+  mUi.AbsMouse      = NULL;
+  mUi.UsbWheelMouse = NULL;
+  mUi.HasMouse      = FALSE;
+  ResetPointerStates ();
+
+  // 1. Bind native USB tablet (strictly QEMU usb-tablet).
+  InitUsbTabletPointer ();
+
+  // 2. Bind ConSplitter SimplePointer / AbsolutePointer / single USB wheel mouse (no Reset()).
+  BindConsolePointers ();
+
+  // 3. Probe ACPI TPD0/GNVS I2C precision touchpad (safe no-op if absent).
+  ZeroMem (&PadCfg, sizeof (PadCfg));
+  PointerAcpiDetect (&PadCfg);
+  PadStart (&PadCfg);
+  if (PadBindingsChanged ()) {
+    BindConsolePointers ();
+  }
+
+  StartPadTickTimerIfNeeded ();
+
+  mUi.LastMouseW = mUi.Width;
+  mUi.LastMouseH = mUi.Height;
+  mUi.HasMouse   = (mUi.UsbTablet.UsbIo != NULL) || (mUi.Mouse != NULL) || (mUi.AbsMouse != NULL) || PadActive ();
+  if (mUi.HasMouse && (mUi.MouseX == 0) && (mUi.MouseY == 0)) {
     mUi.MouseX = (INT32)(mUi.Width / 2);
     mUi.MouseY = (INT32)(mUi.Height / 2);
   }
 
   DEBUG ((
     DEBUG_INFO,
-    "UefiAiAgent: Pointer init UsbTablet=%d AbsPtr=%u RelPtr=%u HasMouse=%d\n",
+    "UefiAiAgent: Pointer init UsbTablet=%d ConMouse=%d ConAbs=%d UsbWheel=%d Pad=%d Direct=%d HasMouse=%d\n",
     (mUi.UsbTablet.UsbIo != NULL) ? 1 : 0,
-    (UINT32)mUi.AbsPtrCount,
-    (UINT32)mUi.RelPtrCount,
+    (mUi.Mouse != NULL) ? 1 : 0,
+    (mUi.AbsMouse != NULL) ? 1 : 0,
+    (mUi.UsbWheelMouse != NULL) ? 1 : 0,
+    PadActive () ? 1 : 0,
+    PadIsDirect () ? 1 : 0,
     mUi.HasMouse ? 1 : 0
     ));
 }
@@ -1332,28 +1607,57 @@ InitPointers (
 STATIC
 VOID
 PollPointers (
+  IN  BOOLEAN  AllowI2cPad,
   OUT BOOLEAN  *OutMoved,
   OUT BOOLEAN  *OutLeftClick,
+  OUT BOOLEAN  *OutRightClick,
   OUT INT32    *OutWheelSteps
   )
 {
-  UINTN                         Idx;
-  EFI_ABSOLUTE_POINTER_STATE    AbsState;
-  EFI_SIMPLE_POINTER_STATE      RelState;
-  BOOLEAN                       AnyMoved = FALSE;
-  BOOLEAN                       CurDown;
-  INT32                         Wheel = 0;
+  EFI_SIMPLE_POINTER_PROTOCOL  *Pointer;
+  EFI_SIMPLE_POINTER_STATE     RelState;
+  EFI_STATUS                   St;
+  BOOLEAN                      Relative;
+  BOOLEAN                      AnyMoved = FALSE;
+  BOOLEAN                      RawLeft;
+  BOOLEAN                      CurDown;
+  BOOLEAN                      CurRight;
+  INT32                        Wheel = 0;
 
   *OutMoved      = FALSE;
   *OutLeftClick  = FALSE;
+  *OutRightClick = FALSE;
   *OutWheelSteps = 0;
 
   if (!mUi.HasMouse) {
     return;
   }
 
+  if ((mUi.Width > 0) && (mUi.Height > 0) &&
+      ((mUi.Width != mUi.LastMouseW) || (mUi.Height != mUi.LastMouseH)))
+  {
+    if ((mUi.LastMouseW > 0) && (mUi.LastMouseH > 0)) {
+      mUi.MouseX = (INT32)(((INT64)mUi.MouseX * (INT64)mUi.Width) / (INT64)mUi.LastMouseW);
+      mUi.MouseY = (INT32)(((INT64)mUi.MouseY * (INT64)mUi.Height) / (INT64)mUi.LastMouseH);
+    }
+
+    if (mUi.MouseX < 0) mUi.MouseX = 0;
+    if (mUi.MouseX >= (INT32)mUi.Width) mUi.MouseX = (INT32)mUi.Width - 1;
+    if (mUi.MouseY < 0) mUi.MouseY = 0;
+    if (mUi.MouseY >= (INT32)mUi.Height) mUi.MouseY = (INT32)mUi.Height - 1;
+    mUi.RelRemX    = 0;
+    mUi.RelRemY    = 0;
+    mUi.LastMouseW = mUi.Width;
+    mUi.LastMouseH = mUi.Height;
+  }
+
+  if (PadBindingsChanged ()) {
+    BindConsolePointers ();
+    ResetPointerStates ();
+  }
+
   if (mUi.UsbTablet.UsbIo != NULL) {
-    EFI_TPL  OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
+    EFI_TPL  OldTpl  = gBS->RaiseTPL (TPL_NOTIFY);
     BOOLEAN  Changed = mUi.UsbTablet.StateChanged;
     UINT8    Btns    = mUi.UsbTablet.Buttons;
     UINT16   RawX    = mUi.UsbTablet.RawX;
@@ -1386,89 +1690,164 @@ PollPointers (
         Wheel += (WhDelta * 3);
       }
 
-      mUi.UsbBtnDown = ((Btns & 0x01) != 0);
+      mUi.UsbBtnDown   = ((Btns & 0x01) != 0);
+      mUi.UsbRightDown = ((Btns & 0x02) != 0);
     }
   }
 
-  for (Idx = 0; Idx < mUi.AbsPtrCount; Idx++) {
-    EFI_ABSOLUTE_POINTER_PROTOCOL  *Abs = mUi.AbsPtrs[Idx];
-    if ((Abs == NULL) || EFI_ERROR (Abs->GetState (Abs, &AbsState))) {
-      continue;
-    }
-
-    if (Abs->Mode != NULL) {
-      INT64  MinX  = (INT64)Abs->Mode->AbsoluteMinX;
-      INT64  MaxX  = (INT64)Abs->Mode->AbsoluteMaxX;
-      INT64  MinY  = (INT64)Abs->Mode->AbsoluteMinY;
-      INT64  MaxY  = (INT64)Abs->Mode->AbsoluteMaxY;
-      INT64  SpanX = (MaxX > MinX) ? (MaxX - MinX) : 32767;
-      INT64  SpanY = (MaxY > MinY) ? (MaxY - MinY) : 32767;
-      INT32  NewX  = (INT32)((((INT64)AbsState.CurrentX - MinX) * (INT64)(mUi.Width - 1)) / SpanX);
-      INT32  NewY  = (INT32)((((INT64)AbsState.CurrentY - MinY) * (INT64)(mUi.Height - 1)) / SpanY);
-
-      if (NewX < 0) NewX = 0;
-      if (NewX >= (INT32)mUi.Width) NewX = (INT32)mUi.Width - 1;
-      if (NewY < 0) NewY = 0;
-      if (NewY >= (INT32)mUi.Height) NewY = (INT32)mUi.Height - 1;
-
-      if ((NewX != mUi.MouseX) || (NewY != mUi.MouseY)) {
-        mUi.MouseX = NewX;
-        mUi.MouseY = NewY;
-        AnyMoved   = TRUE;
-      }
-    }
-
-    mUi.AbsBtnDown = ((AbsState.ActiveButtons & EFI_ABSP_TouchActive) != 0);
+  // Poll single USB wheel mouse first, falling back to ConSplitter SimplePointer.
+  ZeroMem (&RelState, sizeof (RelState));
+  Pointer = mUi.Mouse;
+  if ((mUi.UsbWheelMouse != NULL) &&
+      EFI_ERROR (gBS->HandleProtocol (mUi.UsbWheelMouse, &gEfiSimplePointerProtocolGuid, (VOID **)&Pointer)))
+  {
+    mUi.UsbWheelMouse = NULL;
+    Pointer           = mUi.Mouse;
+    mUi.RelBtnDown    = FALSE;
+    mUi.RelRightDown  = FALSE;
+    mUi.MouseDown     = FALSE;
   }
 
-  for (Idx = 0; Idx < mUi.RelPtrCount; Idx++) {
-    EFI_SIMPLE_POINTER_PROTOCOL  *Rel = mUi.RelPtrs[Idx];
-    INT32                        ScaleX;
-    INT32                        ScaleY;
-    INT32                        Dx;
-    INT32                        Dy;
+  St = (Pointer != NULL) ? Pointer->GetState (Pointer, &RelState) : EFI_NOT_READY;
+  if ((St != EFI_SUCCESS) && (mUi.Mouse != NULL) && (Pointer != mUi.Mouse)) {
+    Pointer = mUi.Mouse;
+    St      = Pointer->GetState (Pointer, &RelState);
+  }
 
-    if ((Rel == NULL) || EFI_ERROR (Rel->GetState (Rel, &RelState))) {
-      continue;
-    }
+  Relative = (St == EFI_SUCCESS);
+  if (Relative) {
+    INT32  NewX;
+    INT32  NewY;
 
-    ScaleX = (Rel->Mode != NULL && Rel->Mode->ResolutionX > 8) ? (INT32)(Rel->Mode->ResolutionX / 8) : 1;
-    ScaleY = (Rel->Mode != NULL && Rel->Mode->ResolutionY > 8) ? (INT32)(Rel->Mode->ResolutionY / 8) : 1;
-    Dx     = RelState.RelativeMovementX / ScaleX;
-    Dy     = RelState.RelativeMovementY / ScaleY;
-    if ((Dx == 0) && (RelState.RelativeMovementX != 0)) {
-      Dx = (RelState.RelativeMovementX > 0) ? 1 : -1;
-    }
-
-    if ((Dy == 0) && (RelState.RelativeMovementY != 0)) {
-      Dy = (RelState.RelativeMovementY > 0) ? 1 : -1;
-    }
-
-    if ((Dx != 0) || (Dy != 0)) {
-      INT32  NewX = mUi.MouseX + Dx;
-      INT32  NewY = mUi.MouseY + Dy;
-      if (NewX < 0) NewX = 0;
-      if (NewX >= (INT32)mUi.Width) NewX = (INT32)mUi.Width - 1;
-      if (NewY < 0) NewY = 0;
-      if (NewY >= (INT32)mUi.Height) NewY = (INT32)mUi.Height - 1;
-      if ((NewX != mUi.MouseX) || (NewY != mUi.MouseY)) {
-        mUi.MouseX = NewX;
-        mUi.MouseY = NewY;
-        AnyMoved   = TRUE;
-      }
+    mUi.RelBtnDown   = RelState.LeftButton ? TRUE : FALSE;
+    mUi.RelRightDown = RelState.RightButton ? TRUE : FALSE;
+    NewX             = MoveAxisSmooth (
+                         mUi.MouseX,
+                         RelState.RelativeMovementX,
+                         (Pointer->Mode != NULL) ? Pointer->Mode->ResolutionX : 0,
+                         (INT32)mUi.Width,
+                         (INT32)mUi.Width,
+                         &mUi.RelRemX
+                         );
+    NewY             = MoveAxisSmooth (
+                         mUi.MouseY,
+                         RelState.RelativeMovementY,
+                         (Pointer->Mode != NULL) ? Pointer->Mode->ResolutionY : 0,
+                         (INT32)mUi.Width,
+                         (INT32)mUi.Height,
+                         &mUi.RelRemY
+                         );
+    if ((NewX != mUi.MouseX) || (NewY != mUi.MouseY)) {
+      mUi.MouseX = NewX;
+      mUi.MouseY = NewY;
+      AnyMoved   = TRUE;
     }
 
     if (RelState.RelativeMovementZ != 0) {
       Wheel += (RelState.RelativeMovementZ > 0) ? 3 : -3;
     }
-
-    mUi.RelBtnDown = RelState.LeftButton ? TRUE : FALSE;
+  } else if (St != EFI_NOT_READY) {
+    mUi.RelBtnDown   = FALSE;
+    mUi.RelRightDown = FALSE;
   }
 
-  CurDown           = mUi.UsbBtnDown || mUi.AbsBtnDown || mUi.RelBtnDown;
+  // Hybrid pads can report motion and secondary clicks on separate protocols.
+  if (mUi.AbsMouse != NULL) {
+    EFI_ABSOLUTE_POINTER_STATE  AbsState;
+    EFI_ABSOLUTE_POINTER_MODE   *Mode = mUi.AbsMouse->Mode;
+    St = mUi.AbsMouse->GetState (mUi.AbsMouse, &AbsState);
+    if (St == EFI_SUCCESS) {
+      mUi.AbsBtnDown   = ((AbsState.ActiveButtons & EFI_ABSP_TouchActive) != 0);
+      mUi.AbsRightDown = ((AbsState.ActiveButtons & EFI_ABS_AltActive) != 0);
+      if (Relative && mUi.AbsRightDown) {
+        mUi.MixedContact = TRUE;
+      }
+
+      if ((!Relative || mUi.AbsBtnDown) && !mUi.MixedContact && !PadIsDirect () &&
+          (Mode != NULL) &&
+          (Mode->AbsoluteMaxX > Mode->AbsoluteMinX) &&
+          (Mode->AbsoluteMaxY > Mode->AbsoluteMinY) &&
+          (AbsState.CurrentX >= Mode->AbsoluteMinX) && (AbsState.CurrentX <= Mode->AbsoluteMaxX) &&
+          (AbsState.CurrentY >= Mode->AbsoluteMinY) && (AbsState.CurrentY <= Mode->AbsoluteMaxY))
+      {
+        INT32  NewX = (INT32)(((AbsState.CurrentX - Mode->AbsoluteMinX) * (UINT64)(mUi.Width - 1)) /
+                              (Mode->AbsoluteMaxX - Mode->AbsoluteMinX));
+        INT32  NewY = (INT32)(((AbsState.CurrentY - Mode->AbsoluteMinY) * (UINT64)(mUi.Height - 1)) /
+                              (Mode->AbsoluteMaxY - Mode->AbsoluteMinY));
+        if ((NewX != mUi.MouseX) || (NewY != mUi.MouseY)) {
+          mUi.MouseX = NewX;
+          mUi.MouseY = NewY;
+          AnyMoved   = TRUE;
+        }
+      }
+    } else if (St != EFI_NOT_READY) {
+      mUi.AbsBtnDown   = FALSE;
+      mUi.AbsRightDown = FALSE;
+    }
+
+    if (!mUi.AbsBtnDown && !mUi.AbsRightDown) {
+      mUi.MixedContact = FALSE;
+    }
+  }
+
+  // Only poll synchronous I2C precision touchpad at TPL_APPLICATION (never inside timer callback).
+  if (AllowI2cPad) {
+    if (PadActive ()) {
+      PAD_EVENT  Pad = PadPoll (mUi.PadTickMs);
+      if ((Pad.dx != 0) || (Pad.dy != 0)) {
+        INT32  NewX = mUi.MouseX + (Pad.dx * (INT32)mUi.Width) / 800;
+        INT32  NewY = mUi.MouseY + (Pad.dy * (INT32)mUi.Height) / 800;
+        if (NewX < 0) NewX = 0;
+        if (NewX >= (INT32)mUi.Width) NewX = (INT32)mUi.Width - 1;
+        if (NewY < 0) NewY = 0;
+        if (NewY >= (INT32)mUi.Height) NewY = (INT32)mUi.Height - 1;
+        if ((NewX != mUi.MouseX) || (NewY != mUi.MouseY)) {
+          mUi.MouseX = NewX;
+          mUi.MouseY = NewY;
+          AnyMoved   = TRUE;
+        }
+      }
+
+      if (Pad.suppress && !mUi.IgnoreTouch) {
+        mUi.IgnoreTouch = TRUE;
+      }
+
+      if ((Pad.wheel != 0) && !mUi.RightDown) {
+        Wheel += (mUi.TouchpadNaturalScroll ? -Pad.wheel : Pad.wheel) * 3;
+      }
+
+      mUi.PadBtnDown    = Pad.left;
+      mUi.PadSuppress   = Pad.suppress;
+      mUi.PadRightPulse = Pad.right;
+    } else {
+      mUi.PadBtnDown    = FALSE;
+      mUi.PadSuppress   = FALSE;
+      mUi.PadRightPulse = FALSE;
+    }
+  }
+
+  RawLeft  = mUi.UsbBtnDown || mUi.AbsBtnDown || mUi.RelBtnDown || mUi.PadBtnDown;
+  CurRight = mUi.UsbRightDown || mUi.AbsRightDown || mUi.RelRightDown || mUi.PadRightPulse;
+
+  mUi.PrevRightDown = mUi.RightDown;
+  mUi.RightDown     = CurRight;
+  if (CurRight && !mUi.PrevRightDown) {
+    *OutRightClick  = TRUE;
+    mUi.IgnoreTouch = TRUE;
+  }
+
+  if (AllowI2cPad) {
+    mUi.PadRightPulse = FALSE;
+  }
+
+  if (!mUi.PadSuppress && !RawLeft && !CurRight) {
+    mUi.IgnoreTouch = FALSE;
+  }
+
+  CurDown           = RawLeft && !mUi.IgnoreTouch;
   mUi.PrevMouseDown = mUi.MouseDown;
   mUi.MouseDown     = CurDown;
-  if (mUi.PrevMouseDown && !mUi.MouseDown) {
+  if (mUi.PrevMouseDown && !mUi.MouseDown && !mUi.IgnoreTouch) {
     *OutLeftClick = TRUE;
   }
 
@@ -3008,6 +3387,7 @@ RenderChatArea (
   AreaY = UI_HEADER_H;
   AreaW = (INT32)mUi.Width - AreaX;
   AreaH = (INT32)mUi.Height - AreaY - UI_COMPOSER_H - UI_STATUS_H;
+  mUi.MsgHitCount = 0;
   UiFillRect (Canvas, AreaX, AreaY, AreaW, AreaH, Theme->BgMain);
 
   GetMainColumnBounds (&ColX, &ColW);
@@ -3618,6 +3998,17 @@ RenderChatArea (
       continue;
     }
 
+    if ((R->MsgIdx < mUi.MessageCount) && (mUi.MsgHitCount < ARRAY_SIZE (mUi.MsgHits))) {
+      if ((mUi.MsgHitCount > 0) && (mUi.MsgHits[mUi.MsgHitCount - 1].MsgIdx == (INT32)R->MsgIdx)) {
+        mUi.MsgHits[mUi.MsgHitCount - 1].YBot = CurY + UI_ROW_H;
+      } else {
+        mUi.MsgHits[mUi.MsgHitCount].YTop   = CurY;
+        mUi.MsgHits[mUi.MsgHitCount].YBot   = CurY + UI_ROW_H;
+        mUi.MsgHits[mUi.MsgHitCount].MsgIdx = (INT32)R->MsgIdx;
+        mUi.MsgHitCount++;
+      }
+    }
+
     if (R->Kind == ROW_HEADING_GAP) {
       if (R->InBoxedCard) {
         BaseBg = (R->Role == MSG_ERROR) ? Theme->BgCardErr : Theme->BgCardSys;
@@ -3979,6 +4370,10 @@ RenderComposer (
   CardH = 88;
   CardY = CompY + 6;
   CtrlY = CardY + CardH - 36;
+  mUi.CompX = CardX;
+  mUi.CompY = CardY;
+  mUi.CompW = CardW;
+  mUi.CompH = CardH;
 
   // Soft outer halo + crisp floating rounded card
   UiFillRoundedRectAA (Canvas, CardX - 1, CardY - 1, CardW + 2, CardH + 2, 15, Theme->BgCanvas);
@@ -3989,7 +4384,7 @@ RenderComposer (
   RegisterHitRect (CardX + 12, CardY + 6, CardW - 24, 38, HIT_INPUT_BOX, NULL);
   mUi.InputTextX = CardX + 16;
 
-  if (mUi.CurrentInputLen == 0) {
+  if ((mUi.CurrentInputLen == 0) && !(mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0))) {
     mUi.CurrentCursorPos = 0;
     mUi.InputViewOffset  = 0;
     UiDrawText (
@@ -4004,31 +4399,68 @@ RenderComposer (
       );
     TextEndX = CardX + 16;
   } else {
-    INT32  MaxTxtW = CardW - 32;
+    INT32    MaxTxtW    = CardW - 32;
+    BOOLEAN  HasPreedit = mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0);
+    CHAR8    InlineBuf[UI_INPUT_MAX + UI_IME_MAX_PREEDIT * 2 + 4];
+    UINTN    PreStart   = 0;
+    UINTN    PreEnd     = 0;
+    UINTN    DrawLen;
+    UINTN    DrawCur;
 
     if (mUi.CurrentCursorPos > mUi.CurrentInputLen) {
       mUi.CurrentCursorPos = mUi.CurrentInputLen;
     }
 
-    if (mUi.InputViewOffset > mUi.CurrentInputLen) {
-      mUi.InputViewOffset = mUi.CurrentInputLen;
+    if (HasPreedit) {
+      CONST CHAR8  *PreDisp = (mUi.Ime.SegDisplay[0] != '\0') ? mUi.Ime.SegDisplay : mUi.Ime.Preedit;
+      UINTN        PreLen   = AsciiStrLen (PreDisp);
+      UINTN        TailLen  = mUi.CurrentInputLen - mUi.CurrentCursorPos;
+      if ((mUi.CurrentInputLen + PreLen + 2) < sizeof (InlineBuf)) {
+        if (mUi.CurrentCursorPos > 0) {
+          CopyMem (InlineBuf, mUi.CurrentInput, mUi.CurrentCursorPos);
+        }
+
+        PreStart = mUi.CurrentCursorPos;
+        CopyMem (InlineBuf + PreStart, PreDisp, PreLen);
+        PreEnd = PreStart + PreLen;
+        if (TailLen > 0) {
+          CopyMem (InlineBuf + PreEnd, mUi.CurrentInput + mUi.CurrentCursorPos, TailLen);
+        }
+
+        DrawLen            = PreEnd + TailLen;
+        InlineBuf[DrawLen] = '\0';
+        DrawCur            = PreEnd;
+      } else {
+        HasPreedit = FALSE;
+        CopyMem (InlineBuf, mUi.CurrentInput, mUi.CurrentInputLen + 1);
+        DrawLen = mUi.CurrentInputLen;
+        DrawCur = mUi.CurrentCursorPos;
+      }
+    } else {
+      CopyMem (InlineBuf, mUi.CurrentInput, mUi.CurrentInputLen + 1);
+      DrawLen = mUi.CurrentInputLen;
+      DrawCur = mUi.CurrentCursorPos;
     }
 
-    while ((mUi.InputViewOffset > 0) && (((UINT8)mUi.CurrentInput[mUi.InputViewOffset] & 0xC0U) == 0x80U)) {
+    if (mUi.InputViewOffset > DrawLen) {
+      mUi.InputViewOffset = DrawLen;
+    }
+
+    while ((mUi.InputViewOffset > 0) && (((UINT8)InlineBuf[mUi.InputViewOffset] & 0xC0U) == 0x80U)) {
       mUi.InputViewOffset--;
     }
 
-    if (mUi.CurrentCursorPos < mUi.InputViewOffset) {
-      mUi.InputViewOffset = mUi.CurrentCursorPos;
+    if (DrawCur < mUi.InputViewOffset) {
+      mUi.InputViewOffset = DrawCur;
     }
 
     while (mUi.InputViewOffset > 0) {
-      UINTN  PrevOff = Utf8PrevCharPos (mUi.CurrentInput, mUi.InputViewOffset);
+      UINTN  PrevOff = Utf8PrevCharPos (InlineBuf, mUi.InputViewOffset);
       if (UiMeasureTextRangePx (
             &mUi.FontPack,
             UI_FONT_REGULAR,
-            mUi.CurrentInput + PrevOff,
-            mUi.CurrentCursorPos - PrevOff
+            InlineBuf + PrevOff,
+            DrawCur - PrevOff
             ) > MaxTxtW)
       {
         break;
@@ -4037,24 +4469,43 @@ RenderComposer (
       mUi.InputViewOffset = PrevOff;
     }
 
-    while ((mUi.InputViewOffset < mUi.CurrentCursorPos) &&
+    while ((mUi.InputViewOffset < DrawCur) &&
            (UiMeasureTextRangePx (
               &mUi.FontPack,
               UI_FONT_REGULAR,
-              mUi.CurrentInput + mUi.InputViewOffset,
-              mUi.CurrentCursorPos - mUi.InputViewOffset
+              InlineBuf + mUi.InputViewOffset,
+              DrawCur - mUi.InputViewOffset
               ) > MaxTxtW))
     {
-      mUi.InputViewOffset = Utf8NextCharPos (mUi.CurrentInput, mUi.CurrentInputLen, mUi.InputViewOffset);
+      mUi.InputViewOffset = Utf8NextCharPos (InlineBuf, DrawLen, mUi.InputViewOffset);
     }
 
-    VisibleText = mUi.CurrentInput + mUi.InputViewOffset;
+    VisibleText = InlineBuf + mUi.InputViewOffset;
+    if (HasPreedit && (PreEnd > mUi.InputViewOffset)) {
+      INT32  SegX0 = CardX + 16;
+      INT32  SegX1;
+      UINTN  VisPreStart = (PreStart > mUi.InputViewOffset) ? PreStart : mUi.InputViewOffset;
+      if (VisPreStart > mUi.InputViewOffset) {
+        SegX0 += UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, InlineBuf + mUi.InputViewOffset, VisPreStart - mUi.InputViewOffset);
+      }
+
+      SegX1 = SegX0 + UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, InlineBuf + VisPreStart, PreEnd - VisPreStart);
+      if (SegX1 > CardX + CardW - 16) {
+        SegX1 = CardX + CardW - 16;
+      }
+
+      if (SegX1 > SegX0) {
+        UiFillRoundedRectAA (Canvas, SegX0 - 1, CardY + 10, (SegX1 - SegX0) + 2, 21, 4, Theme->BgHover);
+        UiFillRect (Canvas, SegX0, CardY + 30, SegX1 - SegX0, 2, Theme->Primary);
+      }
+    }
+
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CardX + 16, CardY + 12, VisibleText, MaxTxtW, Theme->TextPrimary);
     TextEndX = CardX + 16 + UiMeasureTextRangePx (
                              &mUi.FontPack,
                              UI_FONT_REGULAR,
-                             mUi.CurrentInput + mUi.InputViewOffset,
-                             mUi.CurrentCursorPos - mUi.InputViewOffset
+                             InlineBuf + mUi.InputViewOffset,
+                             DrawCur - mUi.InputViewOffset
                              );
   }
 
@@ -4230,6 +4681,8 @@ RenderImePopup (
   INT32        PgW = 0;
 
   if (!mUi.Ime.Enabled || (mUi.Ime.PreeditLen == 0)) {
+    mUi.ImePopW = 0;
+    mUi.ImePopH = 0;
     return;
   }
 
@@ -4237,6 +4690,10 @@ RenderImePopup (
   CompY = (INT32)mUi.Height - UI_STATUS_H - UI_COMPOSER_H + 6;
   PopH  = 66;
   PopY  = CompY - PopH - 8;
+  mUi.ImePopX = PopX;
+  mUi.ImePopY = PopY;
+  mUi.ImePopW = PopW;
+  mUi.ImePopH = PopH;
 
   UiFillRoundedRectAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BgMain);
   UiDrawRoundedBorderAA (Canvas, PopX, PopY, PopW, PopH, 10, Theme->BorderStrong);
@@ -4602,11 +5059,13 @@ RenderStatusBar (
     CurX += SepW;
   }
 
-  // Mouse / Keyboard indicator
+  // Mouse / Touchpad / Keyboard indicator
   {
-    CONST CHAR8  *PtrLbl = mUi.HasMouse
-                           ? AgentStr (STRING_TOKEN (STR_STATUS_MOUSE))
-                           : AgentStr (STRING_TOKEN (STR_STATUS_KB_ONLY));
+    CONST CHAR8  *PtrLbl = PadActive ()
+                           ? AgentStr (STRING_TOKEN (STR_STATUS_TOUCHPAD))
+                           : (mUi.HasMouse
+                              ? AgentStr (STRING_TOKEN (STR_STATUS_MOUSE))
+                              : AgentStr (STRING_TOKEN (STR_STATUS_KB_ONLY)));
     Tw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, PtrLbl, AsciiStrLen (PtrLbl));
     if (CurX + Tw + 90 < (INT32)mUi.Width) {
       UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, CurX, BarY + 5, PtrLbl, Tw + 4, Theme->TextMuted);
@@ -5486,9 +5945,12 @@ AgentUiInit (
   if (Config != NULL) {
     CopyMem (&mUi.Config, Config, sizeof (AGENT_CONFIG));
     mUi.AutoApprove        = Config->AutoApprove;
-    mUi.ModeOverride       = Config->DisplayMode;
-    mUi.AspectOverride1000 = Config->DisplayAspect1000;
-    mUi.ScaleOverridePct   = Config->DisplayScalePct;
+    mUi.ModeOverride          = Config->DisplayMode;
+    mUi.AspectOverride1000    = Config->DisplayAspect1000;
+    mUi.ScaleOverridePct      = Config->DisplayScalePct;
+    mUi.TouchpadNaturalScroll = Config->TouchpadNaturalScroll;
+  } else {
+    mUi.TouchpadNaturalScroll = TRUE;
   }
 
   mUi.DarkMode   = FALSE; // Light theme by default
@@ -5518,6 +5980,7 @@ AgentUiInit (
   if (mUi.UseGop) {
     UiFontLoad (L"\\EFI\\AiAgent\\uifont.bin", &mUi.FontPack);
     UiImeInit (L"\\EFI\\AiAgent\\pinyin.bin", &mUi.Ime);
+    UiImeLoadMru (&mUi.Ime, L"\\EFI\\AiAgent\\pinyin_mru.dat");
     InitPointers ();
   }
 
@@ -5545,8 +6008,29 @@ AgentUiRefreshPointers (
   VOID
   )
 {
-  if (mUi.UseGop && !mUi.HasMouse) {
+  if (!mUi.UseGop) {
+    return;
+  }
+
+  if (!mUi.HasMouse) {
     InitPointers ();
+    return;
+  }
+
+  if (!PadActive () && !mUi.PadTriedAfterNet) {
+    PAD_CONFIG  PadCfg;
+    mUi.PadTriedAfterNet = TRUE;
+    ZeroMem (&PadCfg, sizeof (PadCfg));
+    PointerAcpiDetect (&PadCfg);
+    PadStart (&PadCfg);
+    if (PadBindingsChanged ()) {
+      BindConsolePointers ();
+    }
+
+    if (PadActive ()) {
+      StartPadTickTimerIfNeeded ();
+      mUi.HasMouse = TRUE;
+    }
   }
 }
 
@@ -5562,6 +6046,14 @@ AgentUiShutdown (
     gBS->CloseEvent (mUi.BusyPumpTimer);
     mUi.BusyPumpTimer = NULL;
   }
+
+  if (mUi.PadTickTimer != NULL) {
+    gBS->SetTimer (mUi.PadTickTimer, TimerCancel, 0);
+    gBS->CloseEvent (mUi.PadTickTimer);
+    mUi.PadTickTimer = NULL;
+  }
+
+  PadStop ();
 
   if (mUi.UsbTablet.UsbIo != NULL) {
     mUi.UsbTablet.UsbIo->UsbAsyncInterruptTransfer (
@@ -5593,6 +6085,7 @@ AgentUiShutdown (
   }
 
   mUi.HistoryCount = 0;
+  UiImeSaveMru (&mUi.Ime, L"\\EFI\\AiAgent\\pinyin_mru.dat");
   UiImeFree (&mUi.Ime);
   UiFontFree (&mUi.FontPack);
   FreeFrameBuffers ();
@@ -6342,7 +6835,8 @@ AgentUiUpdateConfig (
 {
   if (Config != NULL) {
     CopyMem (&mUi.Config, Config, sizeof (AGENT_CONFIG));
-    mUi.Config.AutoApprove = mUi.AutoApprove;
+    mUi.Config.AutoApprove    = mUi.AutoApprove;
+    mUi.TouchpadNaturalScroll = Config->TouchpadNaturalScroll;
     AsciiSPrint (mUi.Config.Language, sizeof (mUi.Config.Language), "%a", AgentStrGetLanguage ());
     mUi.ModelPopupOpen     = FALSE;
     mUi.DisplayPopupOpen   = FALSE;
@@ -6788,6 +7282,211 @@ RenderBrandMenuPopup (
   }
 }
 
+typedef struct {
+  UI_CTX_ACTION  Action;
+  UINT16         StrId;
+  BOOLEAN        Checked;
+  BOOLEAN        Enabled;
+} UI_CTX_ENTRY;
+
+STATIC
+UINTN
+BuildContextMenuItems (
+  OUT UI_CTX_ENTRY  *Items,
+  IN  UINTN         MaxItems
+  )
+{
+  UINTN  N = 0;
+
+  if ((Items == NULL) || (MaxItems == 0)) {
+    return 0;
+  }
+
+  if (mUi.CtxMenuTarget == CTX_TARGET_INPUT) {
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_PASTE;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_PASTE);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = (mUi.Clipboard[0] != '\0');
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_COPY_INPUT;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_COPY_INPUT);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = (mUi.CurrentInputLen > 0);
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_CLEAR_INPUT;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_CLEAR_INPUT);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = (mUi.CurrentInputLen > 0);
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_TOGGLE_IME;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_TOGGLE_IME);
+      Items[N].Checked = mUi.Ime.Enabled;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+  } else {
+    if ((mUi.CtxMenuMsgIdx >= 0) && ((UINTN)mUi.CtxMenuMsgIdx < mUi.MessageCount) && (N < MaxItems)) {
+      Items[N].Action  = CTX_ACT_COPY_MSG;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_COPY_MSG);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = (mUi.Messages[mUi.CtxMenuMsgIdx].Text != NULL);
+      N++;
+    }
+
+    if ((mUi.ScrollLinesFromBottom > 0) && (N < MaxItems)) {
+      Items[N].Action  = CTX_ACT_SCROLL_BOTTOM;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_SCROLL_BOTTOM);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_NATURAL_SCROLL;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_NATURAL_SCROLL);
+      Items[N].Checked = mUi.TouchpadNaturalScroll;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_TOGGLE_THEME;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_THEME);
+      Items[N].Checked = mUi.DarkMode;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_EXPORT;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_EXPORT);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+
+    if (N < MaxItems) {
+      Items[N].Action  = CTX_ACT_CLEAR_CHAT;
+      Items[N].StrId   = STRING_TOKEN (STR_CTX_CLEAR_CHAT);
+      Items[N].Checked = FALSE;
+      Items[N].Enabled = TRUE;
+      N++;
+    }
+  }
+
+  return N;
+}
+
+STATIC
+INT32
+FindMsgIdxAtY (
+  IN INT32  MouseY
+  )
+{
+  UINTN  Idx;
+
+  for (Idx = 0; Idx < mUi.MsgHitCount; Idx++) {
+    if ((MouseY >= mUi.MsgHits[Idx].YTop) && (MouseY < mUi.MsgHits[Idx].YBot)) {
+      return mUi.MsgHits[Idx].MsgIdx;
+    }
+  }
+
+  return -1;
+}
+
+STATIC
+VOID
+RenderContextMenu (
+  IN OUT UI_CANVAS       *Canvas,
+  IN     CONST UI_THEME  *Theme
+  )
+{
+  UI_CTX_ENTRY  Items[8];
+  UINTN         Count;
+  UINTN         Idx;
+  INT32         MenuW = 192;
+  INT32         RowH  = 28;
+  INT32         MenuH;
+  INT32         Mx;
+  INT32         My;
+  INT32         CurY;
+
+  if (!mUi.CtxMenuOpen) {
+    return;
+  }
+
+  Count = BuildContextMenuItems (Items, 8);
+  if (Count == 0) {
+    mUi.CtxMenuOpen = FALSE;
+    return;
+  }
+
+  if (mUi.CtxMenuSel >= Count) {
+    mUi.CtxMenuSel = Count - 1;
+  }
+
+  for (Idx = 0; Idx < Count; Idx++) {
+    CONST CHAR8  *Lbl = AgentStr (Items[Idx].StrId);
+    INT32        W    = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, Lbl, AsciiStrLen (Lbl)) + 44;
+    if (W > MenuW) {
+      MenuW = W;
+    }
+  }
+
+  MenuH = (INT32)Count * RowH + 12;
+  Mx    = mUi.CtxMenuX;
+  My    = mUi.CtxMenuY;
+  if (Mx + MenuW + 6 > (INT32)mUi.Width) {
+    Mx = (INT32)mUi.Width - MenuW - 6;
+  }
+
+  if (My + MenuH + 6 > (INT32)mUi.Height - UI_STATUS_H) {
+    My = (INT32)mUi.Height - UI_STATUS_H - MenuH - 6;
+  }
+
+  if (Mx < 4) Mx = 4;
+  if (My < 4) My = 4;
+
+  UiFillRoundedRectAA (Canvas, Mx + 2, My + 3, MenuW, MenuH, 10, Theme->BgCanvas);
+  UiFillRoundedRectAA (Canvas, Mx, My, MenuW, MenuH, 10, Theme->BgMain);
+  UiDrawRoundedBorderAA (Canvas, Mx, My, MenuW, MenuH, 10, Theme->BorderStrong);
+
+  CurY = My + 6;
+  for (Idx = 0; Idx < Count; Idx++) {
+    CONST CHAR8  *Lbl   = AgentStr (Items[Idx].StrId);
+    BOOLEAN      Hover  = IsHoveredRect (Mx + 6, CurY, MenuW - 12, RowH - 2, HIT_CTX_ITEM, NULL);
+    BOOLEAN      IsSel  = (Idx == mUi.CtxMenuSel);
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Fg;
+
+    if (Hover || IsSel) {
+      if (Hover) {
+        mUi.CtxMenuSel = Idx;
+      }
+
+      UiFillRoundedRectAA (Canvas, Mx + 6, CurY, MenuW - 12, RowH - 2, 6, Theme->BgHover);
+    }
+
+    Fg = Items[Idx].Enabled ? Theme->TextPrimary : Theme->TextMuted;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Mx + 14, CurY + 5, Lbl, MenuW - 40, Fg);
+    if (Items[Idx].Checked) {
+      UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, Mx + MenuW - 24, CurY + 5, "v", 16, Theme->Primary);
+    }
+
+    RegisterHitRectParam (Mx + 6, CurY, MenuW - 12, RowH - 2, HIT_CTX_ITEM, NULL, (INT32)Items[Idx].Action);
+    CurY += RowH;
+  }
+}
+
 STATIC
 VOID
 RenderInfoModal (
@@ -7001,6 +7700,7 @@ AgentUiRender (
   RenderDisplayPopup (&Canvas, Theme);
   RenderBrandMenuPopup (&Canvas, Theme);
   RenderInfoModal (&Canvas, Theme);
+  RenderContextMenu (&Canvas, Theme);
 
   mUi.HoveredIdx = mUi.HasMouse ? FindHitRectAt (mUi.MouseX, mUi.MouseY) : -1;
   PresentFrame ();
@@ -7181,6 +7881,7 @@ HandleCommonUiHit (
 
         Clip[Len] = '\0';
         if (Len > 0) {
+          CopyUtf8Safe (mUi.Clipboard, sizeof (mUi.Clipboard), Clip);
           InputInsertBytesAtCursor (Clip, Len);
           AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_COPIED)));
         }
@@ -7407,7 +8108,91 @@ DispatchUiHitAction (
     }
 
     AgentUiRender ();
+  } else if (Hr->Action == HIT_CTX_ITEM) {
+    UI_CTX_ACTION  Act = (UI_CTX_ACTION)Hr->Param;
+    mUi.CtxMenuOpen    = FALSE;
+    mUi.KbFocus.Active = FALSE;
+    switch (Act) {
+      case CTX_ACT_COPY_MSG:
+        if ((mUi.CtxMenuMsgIdx >= 0) &&
+            ((UINTN)mUi.CtxMenuMsgIdx < mUi.MessageCount) &&
+            (mUi.Messages[mUi.CtxMenuMsgIdx].Text != NULL))
+        {
+          CopyUtf8Safe (mUi.Clipboard, sizeof (mUi.Clipboard), mUi.Messages[mUi.CtxMenuMsgIdx].Text);
+          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_MSG_COPIED)));
+        }
+
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_COPY_INPUT:
+        if (mUi.CurrentInputLen > 0) {
+          CopyUtf8Safe (mUi.Clipboard, sizeof (mUi.Clipboard), mUi.CurrentInput);
+          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_COPIED)));
+        }
+
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_PASTE:
+        if (mUi.Clipboard[0] != '\0') {
+          InputInsertBytesAtCursor (mUi.Clipboard, AsciiStrLen (mUi.Clipboard));
+          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_PASTED)));
+        } else {
+          AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_CLIP_EMPTY)));
+        }
+
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_CLEAR_INPUT:
+        UiImeResetPreedit (&mUi.Ime);
+        InputReset ();
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_TOGGLE_IME:
+        if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        }
+
+        UiImeToggle (&mUi.Ime);
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_SCROLL_BOTTOM:
+        mUi.ScrollLinesFromBottom = 0;
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_NATURAL_SCROLL:
+        mUi.TouchpadNaturalScroll        = !mUi.TouchpadNaturalScroll;
+        mUi.Config.TouchpadNaturalScroll = mUi.TouchpadNaturalScroll;
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_TOGGLE_THEME:
+        mUi.DarkMode = !mUi.DarkMode;
+        AgentUiRender ();
+        break;
+
+      case CTX_ACT_EXPORT:
+        AsciiSPrint (OutBuffer, BufferSize, "/export");
+        return TRUE;
+
+      case CTX_ACT_CLEAR_CHAT:
+        AsciiSPrint (OutBuffer, BufferSize, "/clear");
+        return TRUE;
+
+      default:
+        AgentUiRender ();
+        break;
+    }
   } else if (Hr->Action == HIT_IME_TOGGLE) {
+    if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+      UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+    }
+
     UiImeToggle (&mUi.Ime);
     AgentUiRender ();
   } else if (Hr->Action == HIT_IME_PREV_PAGE) {
@@ -7572,13 +8357,65 @@ AgentUiReadLine (
     }
 
     if (mUi.UseGop && mUi.HasMouse) {
-      BOOLEAN  Moved = FALSE;
+      BOOLEAN  Moved   = FALSE;
       BOOLEAN  Clicked = FALSE;
-      INT32    Wheel = 0;
-      PollPointers (&Moved, &Clicked, &Wheel);
+      BOOLEAN  RClick  = FALSE;
+      INT32    Wheel   = 0;
+      PollPointers (TRUE, &Moved, &Clicked, &RClick, &Wheel);
+
+      if (RClick) {
+        mUi.KbFocus.Active = FALSE;
+        if (mUi.CtxMenuOpen) {
+          mUi.CtxMenuOpen = FALSE;
+          AgentUiRender ();
+          continue;
+        }
+
+        if (mUi.InfoModalKind != UI_INFO_MODAL_NONE) {
+          mUi.InfoModalKind = UI_INFO_MODAL_NONE;
+          AgentUiRender ();
+          continue;
+        }
+
+        if (mUi.BrandMenuOpen || mUi.DisplayPopupOpen || mUi.ModelPopupOpen) {
+          mUi.BrandMenuOpen    = FALSE;
+          mUi.BrandMenuView    = BRAND_MENU_ROOT;
+          mUi.DisplayPopupOpen = FALSE;
+          mUi.ModelPopupOpen   = FALSE;
+          AgentUiRender ();
+          continue;
+        }
+
+        mUi.CtxMenuOpen   = TRUE;
+        mUi.CtxMenuX      = mUi.MouseX;
+        mUi.CtxMenuY      = mUi.MouseY;
+        mUi.CtxMenuSel    = 0;
+        if ((mUi.MouseX >= mUi.CompX) && (mUi.MouseX < mUi.CompX + mUi.CompW) &&
+            (mUi.MouseY >= mUi.CompY) && (mUi.MouseY < mUi.CompY + mUi.CompH))
+        {
+          mUi.CtxMenuTarget = CTX_TARGET_INPUT;
+          mUi.CtxMenuMsgIdx = -1;
+        } else {
+          mUi.CtxMenuTarget = CTX_TARGET_CHAT;
+          mUi.CtxMenuMsgIdx = FindMsgIdxAtY (mUi.MouseY);
+        }
+
+        AgentUiRender ();
+        continue;
+      }
 
       if (Wheel != 0) {
-        if (mUi.DisplayPopupOpen) {
+        if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0) &&
+            (mUi.ImePopW > 0) &&
+            (mUi.MouseX >= mUi.ImePopX) && (mUi.MouseX < mUi.ImePopX + mUi.ImePopW) &&
+            (mUi.MouseY >= mUi.ImePopY) && (mUi.MouseY < mUi.ImePopY + mUi.ImePopH))
+        {
+          if (Wheel > 0) {
+            UiImePagePrev (&mUi.Ime);
+          } else {
+            UiImePageNext (&mUi.Ime);
+          }
+        } else if (mUi.DisplayPopupOpen) {
           if (mUi.DisplayPopupView == DISPLAY_POPUP_MODES) {
             UI_DISP_MODE_ENTRY  Modes[48];
             UINTN               Total   = CollectValidDisplayModes (Modes, 48);
@@ -7629,6 +8466,25 @@ AgentUiReadLine (
       } else if (Clicked) {
         INTN  HitIdx = FindHitRectAt (mUi.MouseX, mUi.MouseY);
         mUi.KbFocus.Active = FALSE;
+        if (mUi.CtxMenuOpen) {
+          if ((HitIdx >= 0) && (mUi.HitRects[HitIdx].Action == HIT_CTX_ITEM)) {
+            UI_HIT_RECT  Hr = mUi.HitRects[HitIdx];
+            if (DispatchUiHitAction (&Hr, OutBuffer, BufferSize, QuitRequested)) {
+              if (TickTimer != NULL) {
+                gBS->SetTimer (TickTimer, TimerCancel, 0);
+                gBS->CloseEvent (TickTimer);
+              }
+
+              return EFI_SUCCESS;
+            }
+          } else {
+            mUi.CtxMenuOpen = FALSE;
+            AgentUiRender ();
+          }
+
+          continue;
+        }
+
         if (mUi.InfoModalKind != UI_INFO_MODAL_NONE) {
           if ((HitIdx < 0) ||
               (mUi.HitRects[HitIdx].Action == HIT_MODAL_BACKDROP) ||
@@ -7744,15 +8600,70 @@ AgentUiReadLine (
       continue;
     }
 
-    // F2 or Ctrl+Space toggles English / Chinese Pinyin IME
+    // F2, Ctrl+Space, or Shift+Space toggles English / Chinese Pinyin IME
     if ((Key.ScanCode == SCAN_F2) ||
         ((Key.UnicodeChar == L' ') &&
          ((KeyData.KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
-         ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_CONTROL_PRESSED | EFI_RIGHT_CONTROL_PRESSED)) != 0)))
+         ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_CONTROL_PRESSED | EFI_RIGHT_CONTROL_PRESSED |
+                                             EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0)))
     {
       if (mUi.UseGop) {
+        if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        }
+
         UiImeToggle (&mUi.Ime);
         AgentUiRender ();
+      }
+
+      continue;
+    }
+
+    // Ctrl+V pastes from internal clipboard
+    if ((Key.UnicodeChar == 0x16) ||
+        (((Key.UnicodeChar == L'v') || (Key.UnicodeChar == L'V')) &&
+         ((KeyData.KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
+         ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_CONTROL_PRESSED | EFI_RIGHT_CONTROL_PRESSED)) != 0)))
+    {
+      if (mUi.Clipboard[0] != '\0') {
+        if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        }
+
+        InputInsertBytesAtCursor (mUi.Clipboard, AsciiStrLen (mUi.Clipboard));
+        AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "%a", AgentStr (STRING_TOKEN (STR_STATUS_PASTED)));
+        AgentUiRender ();
+      }
+
+      continue;
+    }
+
+    // Keyboard navigation inside right-click context menu
+    if (mUi.CtxMenuOpen) {
+      UI_CTX_ENTRY  Items[8];
+      UINTN         CtxCnt = BuildContextMenuItems (Items, 8);
+      if ((Key.ScanCode == SCAN_ESC) || (CtxCnt == 0)) {
+        mUi.CtxMenuOpen = FALSE;
+        AgentUiRender ();
+      } else if (Key.ScanCode == SCAN_UP) {
+        mUi.CtxMenuSel = (mUi.CtxMenuSel + CtxCnt - 1U) % CtxCnt;
+        AgentUiRender ();
+      } else if ((Key.ScanCode == SCAN_DOWN) || (Key.UnicodeChar == L'\t')) {
+        mUi.CtxMenuSel = (mUi.CtxMenuSel + 1U) % CtxCnt;
+        AgentUiRender ();
+      } else if ((Key.UnicodeChar == L'\r') || (Key.UnicodeChar == L'\n') || (Key.UnicodeChar == L' ')) {
+        UI_HIT_RECT  Synth;
+        ZeroMem (&Synth, sizeof (Synth));
+        Synth.Action = HIT_CTX_ITEM;
+        Synth.Param  = (INT32)Items[mUi.CtxMenuSel % CtxCnt].Action;
+        if (DispatchUiHitAction (&Synth, OutBuffer, BufferSize, QuitRequested)) {
+          if (TickTimer != NULL) {
+            gBS->SetTimer (TickTimer, TimerCancel, 0);
+            gBS->CloseEvent (TickTimer);
+          }
+
+          return EFI_SUCCESS;
+        }
       }
 
       continue;
@@ -7949,10 +8860,16 @@ AgentUiReadLine (
       }
     }
 
-    // Tab / Shift+Tab focus cycling (keep slash completion when typing "/" in input box)
+    // Tab / Shift+Tab focus cycling (keep slash completion & IME candidate cycling)
     if (mUi.UseGop && (Key.UnicodeChar == L'\t')) {
       BOOLEAN  IsShiftTab = ((KeyData.KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
                             ((KeyData.KeyState.KeyShiftState & (EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0);
+      if (!mUi.KbFocus.Active && mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+        UiImeMoveSelection (&mUi.Ime, IsShiftTab ? -1 : 1);
+        AgentUiRender ();
+        continue;
+      }
+
       if (!mUi.KbFocus.Active &&
           !IsShiftTab &&
           !mUi.SlashPopupDismissed &&
@@ -8156,7 +9073,7 @@ AgentUiReadLine (
           continue;
         }
 
-        if ((Key.UnicodeChar == L'-') || (Key.UnicodeChar == L',') || (Key.UnicodeChar == L'[') ||
+        if ((Key.UnicodeChar == L'-') || (Key.UnicodeChar == L'[') ||
             (Key.ScanCode == SCAN_UP) || (Key.ScanCode == SCAN_PAGE_UP))
         {
           UiImePagePrev (&mUi.Ime);
@@ -8164,7 +9081,7 @@ AgentUiReadLine (
           continue;
         }
 
-        if ((Key.UnicodeChar == L'=') || (Key.UnicodeChar == L'.') || (Key.UnicodeChar == L']') ||
+        if ((Key.UnicodeChar == L'=') || (Key.UnicodeChar == L']') ||
             (Key.ScanCode == SCAN_DOWN) || (Key.ScanCode == SCAN_PAGE_DOWN))
         {
           UiImePageNext (&mUi.Ime);
@@ -8172,38 +9089,38 @@ AgentUiReadLine (
           continue;
         }
 
-        // Auto-commit active candidate on uppercase ASCII or Chinese punctuation
-        if ((Key.UnicodeChar >= L'A') && (Key.UnicodeChar <= L'Z')) {
-          UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
-          CHAR8  Ch  = (CHAR8)Key.UnicodeChar;
+        // Auto-commit active candidate on uppercase ASCII, Chinese punctuation, or any other printable ASCII
+        if ((Key.UnicodeChar >= 0x21) && (Key.UnicodeChar <= 0x7E)) {
+          UINTN        Idx     = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+          CHAR8        Ch      = (CHAR8)Key.UnicodeChar;
+          CONST CHAR8  *ZhPunct = NULL;
+
           if (Idx < mUi.Ime.CandCount) {
             UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
           } else {
             UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
           }
 
-          InputInsertBytesAtCursor (&Ch, 1);
+          if (!UiImeShouldUseAsciiPunct (mUi.CurrentInput, mUi.CurrentCursorPos, Ch)) {
+            ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, Ch);
+          }
+
+          if (ZhPunct != NULL) {
+            InputInsertBytesAtCursor (ZhPunct, AsciiStrLen (ZhPunct));
+          } else {
+            InputInsertBytesAtCursor (&Ch, 1);
+          }
+
           AgentUiRender ();
           continue;
         }
-
-        if ((Key.UnicodeChar >= 0x21) && (Key.UnicodeChar <= 0x7E)) {
-          CONST CHAR8  *ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, (CHAR8)Key.UnicodeChar);
-          if (ZhPunct != NULL) {
-            UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
-            if (Idx < mUi.Ime.CandCount) {
-              UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
-            } else {
-              UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
-            }
-
-            InputInsertBytesAtCursor (ZhPunct, AsciiStrLen (ZhPunct));
-            AgentUiRender ();
-            continue;
-          }
-        }
       } else if ((Key.UnicodeChar >= 0x20) && (Key.UnicodeChar <= 0x7E) && (Key.UnicodeChar != L'/')) {
-        CONST CHAR8  *ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, (CHAR8)Key.UnicodeChar);
+        CHAR8        Ch = (CHAR8)Key.UnicodeChar;
+        CONST CHAR8  *ZhPunct = NULL;
+        if (!UiImeShouldUseAsciiPunct (mUi.CurrentInput, mUi.CurrentCursorPos, Ch)) {
+          ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, Ch);
+        }
+
         if (ZhPunct != NULL) {
           UINTN  PLen = AsciiStrLen (ZhPunct);
           if (InputInsertBytesAtCursor (ZhPunct, PLen)) {
@@ -8579,8 +9496,9 @@ AgentUiConfirmAction (
     if (mUi.HasMouse) {
       BOOLEAN  Moved = FALSE;
       BOOLEAN  Clicked = FALSE;
+      BOOLEAN  RClick = FALSE;
       INT32    Wheel = 0;
-      PollPointers (&Moved, &Clicked, &Wheel);
+      PollPointers (TRUE, &Moved, &Clicked, &RClick, &Wheel);
       if (Clicked) {
         if ((mUi.MouseX >= BtnOkX) && (mUi.MouseX < BtnOkX + BtnW) &&
             (mUi.MouseY >= BtnY) && (mUi.MouseY < BtnY + BtnH))
@@ -8965,8 +9883,9 @@ AgentUiSelectSession (
     if (mUi.HasMouse) {
       BOOLEAN  Moved   = FALSE;
       BOOLEAN  Clicked = FALSE;
+      BOOLEAN  RClick  = FALSE;
       INT32    Wheel   = 0;
-      PollPointers (&Moved, &Clicked, &Wheel);
+      PollPointers (TRUE, &Moved, &Clicked, &RClick, &Wheel);
 
       if (Clicked) {
         if ((mUi.MouseX < DlgX) || (mUi.MouseX >= DlgX + DlgW) ||
@@ -9188,18 +10107,20 @@ AgentUiSelectSession (
 STATIC
 VOID
 PumpMouseEvents (
-  VOID
+  IN BOOLEAN  AllowI2cPad
   )
 {
   BOOLEAN  Moved   = FALSE;
   BOOLEAN  Clicked = FALSE;
+  BOOLEAN  RClick  = FALSE;
   INT32    Wheel   = 0;
 
   if (!mUi.UseGop || !mUi.HasMouse) {
     return;
   }
 
-  PollPointers (&Moved, &Clicked, &Wheel);
+  PollPointers (AllowI2cPad, &Moved, &Clicked, &RClick, &Wheel);
+  (VOID)RClick;
   if (Wheel != 0) {
     mUi.ScrollLinesFromBottom += Wheel;
     if (mUi.ScrollLinesFromBottom < 0) {
@@ -9236,7 +10157,7 @@ OnBusyPumpTimer (
   }
 
   mUi.InBusyTick = TRUE;
-  PumpMouseEvents ();
+  PumpMouseEvents (FALSE);
   mUi.InBusyTick = FALSE;
 }
 
@@ -9285,7 +10206,7 @@ AgentUiPollCancel (
   (VOID)Context;
 
   if (!mUi.InRender && !mUi.InBusyTick) {
-    PumpMouseEvents ();
+    PumpMouseEvents (TRUE);
   }
 
   if (mUi.CancelRequested) {

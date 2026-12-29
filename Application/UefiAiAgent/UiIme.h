@@ -15,7 +15,7 @@
 #define UI_IME_MAX_CANDS       80
 #define UI_IME_CAND_BYTES      48
 #define UI_IME_PAGE_SIZE       7
-#define UI_IME_MRU_MAX         64
+#define UI_IME_MRU_MAX         128
 #define UI_IME_MRU_KEY_BYTES   24
 #define UI_IME_PAGE_STACK_MAX  16
 
@@ -66,6 +66,10 @@ typedef struct {
   UINTN                PageStackDepth;
   UI_IME_MRU_ITEM      Mru[UI_IME_MRU_MAX];
   UINTN                MruCount;
+  BOOLEAN              MruDirty;
+  CHAR8                CompKey[UI_IME_MAX_PREEDIT + 1];
+  CHAR8                CompText[UI_IME_CAND_BYTES];
+  UINTN                CompSteps;
   BOOLEAN              QuoteOpen;
 } UI_IME_STATE;
 
@@ -150,4 +154,23 @@ UiImeMapChinesePunctEx (
 CONST CHAR8 *
 UiImeMapChinesePunct (
   IN CHAR8  Ch
+  );
+
+VOID
+UiImeLoadMru (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR16  *MruPath
+  );
+
+VOID
+UiImeSaveMru (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR16  *MruPath
+  );
+
+BOOLEAN
+UiImeShouldUseAsciiPunct (
+  IN CONST CHAR8  *InputBuf,
+  IN UINTN        CursorPos,
+  IN CHAR8        Ch
   );

@@ -1,0 +1,15 @@
+# UefiMcpDxe configuration (\EFI\AiAgent\mcp.ini)
+# Copy this file to \EFI\AiAgent\mcp.ini on your ESP partition (optional).
+
+[mcp]
+# TCP listening port for NDJSON JSON-RPC 2.0 server
+port = 9527
+
+# When true, mutating and high-risk tools (including key_inject) are blocked
+read_only = false
+
+# Optional shared secret token (empty = no auth, recommended on isolated LAN/QEMU)
+token =
+
+# Automatically connect NIC controllers and kick DHCP if no IPv4 is bound
+auto_connect_net = true

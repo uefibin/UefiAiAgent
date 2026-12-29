@@ -260,11 +260,12 @@ AddCandidatesFromEntry (
 
 STATIC
 VOID
-MruRecord (
+MruRecordEx (
   IN OUT UI_IME_STATE  *Ime,
   IN     CONST CHAR8   *Key,
   IN     UINTN         KeyLen,
-  IN     CONST CHAR8   *Word
+  IN     CONST CHAR8   *Word,
+  IN     BOOLEAN       MarkDirty
   )
 {
   UINTN            WordLen;
@@ -306,6 +307,10 @@ MruRecord (
     }
 
     Ime->Mru[0] = Tmp;
+    if (MarkDirty) {
+      Ime->MruDirty = TRUE;
+    }
+
     return;
   }
 
@@ -322,6 +327,21 @@ MruRecord (
   Ime->Mru[0].Key[KeyLen] = '\0';
   CopyMem (Ime->Mru[0].Word, Word, WordLen);
   Ime->Mru[0].Word[WordLen] = '\0';
+  if (MarkDirty) {
+    Ime->MruDirty = TRUE;
+  }
+}
+
+STATIC
+VOID
+MruRecord (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR8   *Key,
+  IN     UINTN         KeyLen,
+  IN     CONST CHAR8   *Word
+  )
+{
+  MruRecordEx (Ime, Key, KeyLen, Word, TRUE);
 }
 
 STATIC
@@ -474,9 +494,10 @@ SegmentChunk (
 }
 
 /**
-  Compose a whole-sentence candidate across >= 2 segmented syllables by greedily
-  matching the longest phrase across 4/3/2 syllables (checking MRU first),
-  falling back to the top MRU/dict character for each syllable.
+  Compose a whole-sentence candidate across valid leading segmented syllables
+  using DP that maximizes phrase score (MRU > 4/3/2-syllable phrase > single char).
+  Supports incomplete trailing segments by composing the valid prefix and returning
+  the number of raw preedit bytes consumed.
 **/
 STATIC
 BOOLEAN
@@ -485,93 +506,329 @@ ComposeSentenceCandidate (
   IN  CONST CHAR8         *CleanKey,
   IN  CONST UI_IME_SEG    *Segs,
   IN  UINTN               SegCount,
+  IN  CONST UINT8         *RawEndMap,
   OUT CHAR8               *OutBuf,
-  IN  UINTN               OutBufSize
+  IN  UINTN               OutBufSize,
+  OUT UINTN               *OutConsumeLen
   )
 {
-  UINTN  Idx;
-  UINTN  OutLen = 0;
-  UINTN  ValidCount = 0;
+  UINTN        ValidCnt = 0;
+  INT32        DpScore[UI_IME_MAX_PREEDIT + 1];
+  UINT8        NextIdx[UI_IME_MAX_PREEDIT + 1];
+  CONST CHAR8  *TokPtr[UI_IME_MAX_PREEDIT + 1];
+  UINTN        TokLenArr[UI_IME_MAX_PREEDIT + 1];
+  INTN         I;
+  UINTN        Idx;
+  UINTN        OutLen = 0;
 
-  if ((SegCount < 2) || (OutBuf == NULL) || (OutBufSize < 4)) {
+  if ((SegCount < 2) || (OutBuf == NULL) || (OutBufSize < 4) || (OutConsumeLen == NULL)) {
     return FALSE;
   }
 
-  for (Idx = 0; Idx < SegCount; Idx++) {
-    if (Segs[Idx].IsValid) {
-      ValidCount++;
-    }
+  while ((ValidCnt < SegCount) && Segs[ValidCnt].IsValid) {
+    ValidCnt++;
   }
 
-  if (ValidCount < 2) {
+  if (ValidCnt < 2) {
+    return FALSE;
+  }
+
+  DpScore[ValidCnt]   = 0;
+  NextIdx[ValidCnt]   = (UINT8)ValidCnt;
+  TokPtr[ValidCnt]    = NULL;
+  TokLenArr[ValidCnt] = 0;
+
+  for (I = (INTN)ValidCnt - 1; I >= 0; I--) {
+    UINTN  Span;
+    INT32  BestScore = -1;
+    UINT8  BestNext  = (UINT8)(I + 1);
+    CONST CHAR8  *BestTok = NULL;
+    UINTN        BestLen  = 0;
+
+    for (Span = 4; Span >= 1; Span--) {
+      UINTN               Start;
+      UINTN               End;
+      UINTN               SubLen;
+      CONST CHAR8         *Tok   = NULL;
+      UINTN               TokLen = 0;
+      INT32               Score  = -1;
+      CONST UI_IME_ENTRY  *E;
+
+      if ((UINTN)I + Span > ValidCnt) {
+        continue;
+      }
+
+      if (DpScore[(UINTN)I + Span] < 0) {
+        continue;
+      }
+
+      Start  = Segs[I].Start;
+      End    = Segs[(UINTN)I + Span - 1].End;
+      SubLen = End - Start;
+
+      if (MruTopWord (Ime, CleanKey + Start, SubLen, &Tok, &TokLen)) {
+        Score = (Span >= 2) ? (INT32)(Span * 40) : 15;
+      } else if (Span >= 2) {
+        E = FindExactEntry (Ime, CleanKey + Start, SubLen);
+        if ((E != NULL) && ((E->Flags & UI_IME_FLAG_PHRASE) != 0) && EntryFirstToken (Ime, E, &Tok, &TokLen)) {
+          Score = (INT32)(Span * 25);
+        }
+      } else {
+        E = FindExactEntry (Ime, CleanKey + Start, SubLen);
+        if ((E != NULL) && EntryFirstToken (Ime, E, &Tok, &TokLen)) {
+          Score = 5;
+        }
+      }
+
+      if ((Score >= 0) && ((Score + DpScore[(UINTN)I + Span]) > BestScore)) {
+        BestScore = Score + DpScore[(UINTN)I + Span];
+        BestNext  = (UINT8)((UINTN)I + Span);
+        BestTok   = Tok;
+        BestLen   = TokLen;
+      }
+    }
+
+    DpScore[I]   = BestScore;
+    NextIdx[I]   = BestNext;
+    TokPtr[I]    = BestTok;
+    TokLenArr[I] = BestLen;
+  }
+
+  if (DpScore[0] < 0) {
     return FALSE;
   }
 
   OutBuf[0] = '\0';
   Idx       = 0;
-  while (Idx < SegCount) {
-    UINTN        Span;
-    CONST CHAR8  *Tok    = NULL;
-    UINTN        TokLen  = 0;
-    UINTN        UsedSpan = 0;
-
-    if (!Segs[Idx].IsValid) {
+  while (Idx < ValidCnt) {
+    if ((TokPtr[Idx] == NULL) || (TokLenArr[Idx] == 0) || (NextIdx[Idx] <= Idx)) {
       return FALSE;
     }
 
-    for (Span = 4; Span >= 2; Span--) {
-      UINTN               Start;
-      UINTN               End;
-      UINTN               SubLen;
-      CONST UI_IME_ENTRY  *E;
-
-      if (Idx + Span > SegCount) {
-        continue;
-      }
-
-      Start  = Segs[Idx].Start;
-      End    = Segs[Idx + Span - 1].End;
-      SubLen = End - Start;
-      if (MruTopWord (Ime, CleanKey + Start, SubLen, &Tok, &TokLen)) {
-        UsedSpan = Span;
-        break;
-      }
-
-      E = FindExactEntry (Ime, CleanKey + Start, SubLen);
-      if ((E != NULL) && ((E->Flags & UI_IME_FLAG_PHRASE) != 0) && EntryFirstToken (Ime, E, &Tok, &TokLen)) {
-        UsedSpan = Span;
-        break;
-      }
-    }
-
-    if (UsedSpan == 0) {
-      UINTN               Start  = Segs[Idx].Start;
-      UINTN               SubLen = Segs[Idx].End - Start;
-      CONST UI_IME_ENTRY  *E;
-
-      if (MruTopWord (Ime, CleanKey + Start, SubLen, &Tok, &TokLen)) {
-        UsedSpan = 1;
-      } else {
-        E = FindExactEntry (Ime, CleanKey + Start, SubLen);
-        if ((E != NULL) && EntryFirstToken (Ime, E, &Tok, &TokLen)) {
-          UsedSpan = 1;
-        } else {
-          return FALSE;
-        }
-      }
-    }
-
-    if ((OutLen + TokLen) >= OutBufSize) {
+    if ((OutLen + TokLenArr[Idx]) >= OutBufSize) {
       break;
     }
 
-    CopyMem (OutBuf + OutLen, Tok, TokLen);
-    OutLen        += TokLen;
+    CopyMem (OutBuf + OutLen, TokPtr[Idx], TokLenArr[Idx]);
+    OutLen        += TokLenArr[Idx];
     OutBuf[OutLen] = '\0';
-    Idx           += UsedSpan;
+    Idx            = NextIdx[Idx];
   }
 
-  return (OutLen > 0);
+  if (OutLen == 0) {
+    return FALSE;
+  }
+
+  *OutConsumeLen = RawEndMap[Segs[ValidCnt - 1].End];
+  return TRUE;
+}
+
+/**
+  Add multi-character phrase entries whose key starts with Prefix (strictly longer).
+  Hits are sorted by ascending KeyLen so short exact completions (e.g. "nih" -> "nihao")
+  always rank ahead of long phrases.
+**/
+STATIC
+VOID
+AddPhrasePrefixCandidates (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR8   *Prefix,
+  IN     UINTN         PrefixLen,
+  IN     UINTN         ConsumeLen,
+  IN     UINTN         MaxAdd
+  )
+{
+  CONST UI_IME_ENTRY  *Best[16];
+  UINTN               BestCount = 0;
+  INTN                Idx;
+  UINTN               Scanned   = 0;
+  UINTN               PrevCand  = Ime->CandCount;
+  UINTN               K;
+
+  if ((PrefixLen == 0) || (Ime->CandCount >= UI_IME_MAX_CANDS)) {
+    return;
+  }
+
+  Idx = FindLowerBound (Ime, Prefix, PrefixLen);
+  while ((Idx >= 0) && (Idx < (INTN)Ime->EntryCount) && (Scanned < 256)) {
+    CONST UI_IME_ENTRY  *E = &Ime->Entries[Idx];
+    CONST CHAR8         *KeyStr;
+
+    if ((E->KeyOffset >= Ime->PoolSize) || ((UINTN)E->KeyOffset + E->KeyLen >= Ime->PoolSize)) {
+      break;
+    }
+
+    KeyStr = Ime->Pool + E->KeyOffset;
+    if ((E->KeyLen < PrefixLen) || (CompareMem (KeyStr, Prefix, PrefixLen) != 0)) {
+      break;
+    }
+
+    Scanned++;
+    Idx++;
+
+    if ((E->KeyLen <= PrefixLen) || ((E->Flags & UI_IME_FLAG_PHRASE) == 0)) {
+      continue;
+    }
+
+    // Insert into Best[] sorted by ascending KeyLen
+    if ((BestCount < 16) || (E->KeyLen < Best[BestCount - 1]->KeyLen)) {
+      UINTN  Pos = (BestCount < 16) ? BestCount : 15;
+      while ((Pos > 0) && (E->KeyLen < Best[Pos - 1]->KeyLen)) {
+        if (Pos < 16) {
+          Best[Pos] = Best[Pos - 1];
+        }
+
+        Pos--;
+      }
+
+      Best[Pos] = E;
+      if (BestCount < 16) {
+        BestCount++;
+      }
+    }
+  }
+
+  for (K = 0; (K < BestCount) && ((Ime->CandCount - PrevCand) < MaxAdd) && (Ime->CandCount < UI_IME_MAX_CANDS); K++) {
+    AddCandidatesFromEntry (Ime, Best[K], ConsumeLen, 2);
+  }
+}
+
+STATIC
+VOID
+TryFuzzyKey (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR8   *OrigKey,
+  IN     CONST CHAR8   *AltKey,
+  IN     UINTN         AltLen,
+  IN     UINTN         ConsumeLen,
+  IN     UINTN         MaxCands
+  )
+{
+  CONST UI_IME_ENTRY  *E;
+
+  if ((AltLen == 0) || (Ime->CandCount >= MaxCands)) {
+    return;
+  }
+
+  if (AsciiStrCmp (OrigKey, AltKey) == 0) {
+    return;
+  }
+
+  E = FindExactEntry (Ime, AltKey, AltLen);
+  if (E != NULL) {
+    AddCandidatesFromEntry (Ime, E, ConsumeLen, (E->Flags & UI_IME_FLAG_PHRASE) ? 4 : 2);
+  }
+
+  if ((Ime->CandCount < MaxCands) && (AltLen >= 2)) {
+    AddPhrasePrefixCandidates (Ime, AltKey, AltLen, ConsumeLen, 3);
+  }
+}
+
+STATIC
+VOID
+ReplaceSlice (
+  IN  CONST CHAR8  *Src,
+  IN  UINTN        SrcLen,
+  IN  UINTN        Pos,
+  IN  UINTN        OldLen,
+  IN  CONST CHAR8  *NewStr,
+  IN  UINTN        NewLen,
+  OUT CHAR8        *Dst,
+  IN  UINTN        DstSize,
+  OUT UINTN        *OutLen
+  )
+{
+  UINTN  TailLen = SrcLen - (Pos + OldLen);
+
+  *OutLen = 0;
+  if ((Pos + NewLen + TailLen) >= DstSize) {
+    return;
+  }
+
+  if (Pos > 0) {
+    CopyMem (Dst, Src, Pos);
+  }
+
+  CopyMem (Dst + Pos, NewStr, NewLen);
+  if (TailLen > 0) {
+    CopyMem (Dst + Pos + NewLen, Src + Pos + OldLen, TailLen);
+  }
+
+  *OutLen      = Pos + NewLen + TailLen;
+  Dst[*OutLen] = '\0';
+}
+
+STATIC
+VOID
+AddFuzzyCandidates (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR8   *CleanKey,
+  IN     UINTN         CleanLen,
+  IN     UINTN         ConsumeLen
+  )
+{
+  CHAR8        Alt[UI_IME_MAX_PREEDIT + 2];
+  UINTN        AltLen;
+  UINTN        Pos;
+  CONST UINTN  MaxCands = 8;
+
+  if ((CleanLen < 2) || (Ime->CandCount >= MaxCands)) {
+    return;
+  }
+
+  // Initial n <-> l
+  if (CleanKey[0] == 'n') {
+    ReplaceSlice (CleanKey, CleanLen, 0, 1, "l", 1, Alt, sizeof (Alt), &AltLen);
+    TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+  } else if (CleanKey[0] == 'l') {
+    ReplaceSlice (CleanKey, CleanLen, 0, 1, "n", 1, Alt, sizeof (Alt), &AltLen);
+    TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+  }
+
+  // zh<->z, ch<->c, sh<->s (up to two occurrences tried)
+  for (Pos = 0; (Pos < CleanLen) && (Ime->CandCount < MaxCands); Pos++) {
+    CHAR8  C = CleanKey[Pos];
+    if ((C == 'z') || (C == 'c') || (C == 's')) {
+      if ((Pos + 1 < CleanLen) && (CleanKey[Pos + 1] == 'h')) {
+        CHAR8  Rep[2];
+        Rep[0] = C;
+        Rep[1] = '\0';
+        ReplaceSlice (CleanKey, CleanLen, Pos, 2, Rep, 1, Alt, sizeof (Alt), &AltLen);
+        TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+      } else {
+        CHAR8  Rep[3];
+        Rep[0] = C;
+        Rep[1] = 'h';
+        Rep[2] = '\0';
+        ReplaceSlice (CleanKey, CleanLen, Pos, 1, Rep, 2, Alt, sizeof (Alt), &AltLen);
+        TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+      }
+    }
+  }
+
+  // ing<->in, eng<->en, ang<->an
+  for (Pos = 0; (Pos + 1 < CleanLen) && (Ime->CandCount < MaxCands); Pos++) {
+    if (((CleanKey[Pos] == 'i') || (CleanKey[Pos] == 'e') || (CleanKey[Pos] == 'a')) &&
+        (CleanKey[Pos + 1] == 'n'))
+    {
+      if ((Pos + 2 < CleanLen) && (CleanKey[Pos + 2] == 'g')) {
+        CHAR8  Rep[3];
+        Rep[0] = CleanKey[Pos];
+        Rep[1] = 'n';
+        Rep[2] = '\0';
+        ReplaceSlice (CleanKey, CleanLen, Pos, 3, Rep, 2, Alt, sizeof (Alt), &AltLen);
+        TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+      } else {
+        CHAR8  Rep[4];
+        Rep[0] = CleanKey[Pos];
+        Rep[1] = 'n';
+        Rep[2] = 'g';
+        Rep[3] = '\0';
+        ReplaceSlice (CleanKey, CleanLen, Pos, 2, Rep, 3, Alt, sizeof (Alt), &AltLen);
+        TryFuzzyKey (Ime, CleanKey, Alt, AltLen, ConsumeLen, MaxCands);
+      }
+    }
+  }
 }
 
 STATIC
@@ -589,12 +846,21 @@ BuildCleanKeyAndMap (
 
   RawEndMap[0] = 0;
   for (I = 0; I < PreeditLen; I++) {
-    if (Preedit[I] == '\'') {
+    CHAR8  Ch = Preedit[I];
+    if (Ch == '\'') {
       RawEndMap[C] = (UINT8)(I + 1);
       continue;
     }
 
-    CleanKey[C++] = Preedit[I];
+    // Normalize jv/qv/xv/yv -> ju/qu/xu/yu without altering Preedit or lv/nv.
+    if ((Ch == 'v') && (C > 0)) {
+      CHAR8  Prev = CleanKey[C - 1];
+      if ((Prev == 'j') || (Prev == 'q') || (Prev == 'x') || (Prev == 'y')) {
+        Ch = 'u';
+      }
+    }
+
+    CleanKey[C++] = Ch;
     RawEndMap[C]  = (UINT8)(I + 1);
   }
 
@@ -689,6 +955,9 @@ UiImeResetPreedit (
   Ime->SelectedInPage = 0;
   Ime->VisibleOnPage  = UI_IME_PAGE_SIZE;
   Ime->PageStackDepth = 0;
+  Ime->CompKey[0]     = '\0';
+  Ime->CompText[0]    = '\0';
+  Ime->CompSteps      = 0;
 }
 
 VOID
@@ -814,13 +1083,47 @@ UiImeRebuildCandidates (
     }
   }
 
+  BOOLEAN             HasApostrophe = FALSE;
   if (Exact != NULL) {
-    AddCandidatesFromEntry (Ime, Exact, Ime->PreeditLen, UI_IME_MAX_CANDS);
+    UINTN  Pi;
+    for (Pi = 0; Pi < Ime->PreeditLen; Pi++) {
+      if (Ime->Preedit[Pi] == '\'') {
+        HasApostrophe = TRUE;
+        break;
+      }
+    }
+
+    if (!HasApostrophe || ((Exact->Flags & UI_IME_FLAG_PHRASE) != 0)) {
+      AddCandidatesFromEntry (Ime, Exact, Ime->PreeditLen, UI_IME_MAX_CANDS);
+    }
+  } else {
+    UINTN  Pi;
+    for (Pi = 0; Pi < Ime->PreeditLen; Pi++) {
+      if (Ime->Preedit[Pi] == '\'') {
+        HasApostrophe = TRUE;
+        break;
+      }
+    }
   }
 
-  // 3. Whole-sentence composition if segmented into >= 2 valid syllables
-  if ((SegCount >= 2) && ComposeSentenceCandidate (Ime, CleanKey, Segs, SegCount, Sentence, sizeof (Sentence))) {
-    AddCandidateToken (Ime, Sentence, AsciiStrLen (Sentence), Ime->PreeditLen);
+  // 2b. Shortest multi-character phrase prefix completions BEFORE single-syllable chars
+  // when input is incomplete (e.g. "nih" -> "nihao", "xito" -> "xitong", "chumob" -> "chumoban").
+  if ((CleanLen >= 2) && ((Exact == NULL) || ((SegCount > 0) && !Segs[SegCount - 1].IsValid))) {
+    AddPhrasePrefixCandidates (Ime, CleanKey, CleanLen, Ime->PreeditLen, 12);
+  }
+
+  // 2c. Try fuzzy pinyin exact/phrase matches BEFORE falling back to synthetic DP
+  // (so e.g. "zidao" offers "zhidao" ahead of splitting into "zi"+"dao").
+  if (!HasApostrophe && (Exact == NULL) && (Ime->CandCount == 0) && (CleanLen >= 2)) {
+    AddFuzzyCandidates (Ime, CleanKey, CleanLen, Ime->PreeditLen);
+  }
+
+  // 3. Whole-sentence DP composition if leading >= 2 syllables are valid
+  if (SegCount >= 2) {
+    UINTN  SentConsume = 0;
+    if (ComposeSentenceCandidate (Ime, CleanKey, Segs, SegCount, RawEndMap, Sentence, sizeof (Sentence), &SentConsume)) {
+      AddCandidateToken (Ime, Sentence, AsciiStrLen (Sentence), SentConsume);
+    }
   }
 
   // 4. Longest multi-syllable phrase prefixes along syllable boundaries
@@ -853,8 +1156,8 @@ UiImeRebuildCandidates (
     }
   }
 
-  // 6. Prefix completion fallback (e.g. "jic" -> phrase match)
-  if ((SegCount <= 1) || (Ime->CandCount < UI_IME_PAGE_SIZE)) {
+  // 6. Prefix completion fallback only when input is not already an exact match
+  if ((Exact == NULL) && (Ime->CandCount < UI_IME_PAGE_SIZE)) {
     Idx        = FindLowerBound (Ime, CleanKey, CleanLen);
     PrefixHits = 0;
     while ((Idx >= 0) && (Idx < (INTN)Ime->EntryCount) &&
@@ -881,7 +1184,12 @@ UiImeRebuildCandidates (
     }
   }
 
-  // 7. Longest-prefix fallback for partial non-segmented inputs
+  // 7. Fuzzy pinyin fallback (zh/z, ch/c, sh/s, ing/in, eng/en, ang/an, n/l)
+  if ((Ime->CandCount < 3) && (CleanLen >= 2)) {
+    AddFuzzyCandidates (Ime, CleanKey, CleanLen, Ime->PreeditLen);
+  }
+
+  // 8. Longest-prefix fallback for partial non-segmented inputs
   if (Ime->CandCount < UI_IME_PAGE_SIZE) {
     UINTN  SplitLen;
     for (SplitLen = (CleanLen > 1) ? (CleanLen - 1) : 0;
@@ -1026,10 +1334,27 @@ UiImeCommitCandidate (
 
   ConsumedKey[ConsumedKeyLen] = '\0';
   if (ConsumedKeyLen > 0) {
+    UINTN  CkLen = AsciiStrLen (Ime->CompKey);
+    UINTN  CtLen = AsciiStrLen (Ime->CompText);
     MruRecord (Ime, ConsumedKey, ConsumedKeyLen, Cand);
+    if ((CkLen + ConsumedKeyLen) < sizeof (Ime->CompKey)) {
+      CopyMem (Ime->CompKey + CkLen, ConsumedKey, ConsumedKeyLen);
+      Ime->CompKey[CkLen + ConsumedKeyLen] = '\0';
+    }
+
+    if ((CtLen + CandLen) < sizeof (Ime->CompText)) {
+      CopyMem (Ime->CompText + CtLen, Cand, CandLen);
+      Ime->CompText[CtLen + CandLen] = '\0';
+    }
+
+    Ime->CompSteps++;
   }
 
   if (Consume >= Ime->PreeditLen) {
+    if ((Ime->CompSteps >= 2) && (Ime->CompKey[0] != '\0') && (Ime->CompText[0] != '\0')) {
+      MruRecord (Ime, Ime->CompKey, AsciiStrLen (Ime->CompKey), Ime->CompText);
+    }
+
     UiImeResetPreedit (Ime);
   } else {
     Remain = Ime->PreeditLen - Consume;
@@ -1215,4 +1540,174 @@ UiImeMapChinesePunct (
   )
 {
   return UiImeMapChinesePunctEx (NULL, Ch);
+}
+
+STATIC
+BOOLEAN
+IsHexDigitAscii (
+  IN CHAR8  Ch
+  )
+{
+  return ((Ch >= '0') && (Ch <= '9')) ||
+         ((Ch >= 'a') && (Ch <= 'f')) ||
+         ((Ch >= 'A') && (Ch <= 'F'));
+}
+
+BOOLEAN
+UiImeShouldUseAsciiPunct (
+  IN CONST CHAR8  *InputBuf,
+  IN UINTN        CursorPos,
+  IN CHAR8        Ch
+  )
+{
+  CHAR8  Prev;
+
+  if ((InputBuf == NULL) || (CursorPos == 0)) {
+    return FALSE;
+  }
+
+  if ((Ch != '.') && (Ch != ':') && (Ch != ',') && (Ch != '\\')) {
+    return FALSE;
+  }
+
+  Prev = InputBuf[CursorPos - 1];
+  if ((Prev >= '0') && (Prev <= '9')) {
+    return TRUE;
+  }
+
+  if (((Prev == 'x') || (Prev == 'X')) && (CursorPos >= 2) && (InputBuf[CursorPos - 2] == '0')) {
+    return TRUE;
+  }
+
+  if ((Ch == ':') && IsHexDigitAscii (Prev)) {
+    UINTN  Idx = CursorPos;
+    while (Idx > 0) {
+      CHAR8  C = InputBuf[Idx - 1];
+      if (C == ':') {
+        return TRUE;
+      }
+
+      if (!IsHexDigitAscii (C)) {
+        break;
+      }
+
+      Idx--;
+    }
+  }
+
+  return FALSE;
+}
+
+VOID
+UiImeLoadMru (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR16  *MruPath
+  )
+{
+  VOID        *Buf  = NULL;
+  UINTN       Size  = 0;
+  CHAR8       *Text;
+  CHAR8       *End;
+  CHAR8       *Line;
+
+  if ((Ime == NULL) || (MruPath == NULL)) {
+    return;
+  }
+
+  if (EFI_ERROR (AgentReadFileFromEsp (MruPath, 64U * 1024U, &Buf, &Size)) || (Buf == NULL) || (Size == 0)) {
+    if (Buf != NULL) {
+      FreePool (Buf);
+    }
+
+    return;
+  }
+
+  Text = (CHAR8 *)Buf;
+  End  = Text + Size;
+  Line = Text;
+  while ((Line < End) && (Ime->MruCount < UI_IME_MRU_MAX)) {
+    CHAR8  *Nl = Line;
+    CHAR8  *Tab = NULL;
+    CHAR8  *KeyStart;
+    UINTN  KeyLen;
+    CHAR8  *WordStart;
+    UINTN  WordLen;
+
+    while ((Nl < End) && (*Nl != '\n') && (*Nl != '\r') && (*Nl != '\0')) {
+      if ((*Nl == '\t') && (Tab == NULL)) {
+        Tab = Nl;
+      }
+
+      Nl++;
+    }
+
+    if ((Tab != NULL) && (Tab > Line) && (Nl > Tab + 1)) {
+      KeyStart  = Line;
+      KeyLen    = (UINTN)(Tab - Line);
+      WordStart = Tab + 1;
+      WordLen   = (UINTN)(Nl - WordStart);
+      if ((KeyLen > 0) && (KeyLen < UI_IME_MRU_KEY_BYTES) &&
+          (WordLen > 0) && (WordLen < UI_IME_CAND_BYTES))
+      {
+        UI_IME_MRU_ITEM  *Item = &Ime->Mru[Ime->MruCount++];
+        ZeroMem (Item, sizeof (*Item));
+        CopyMem (Item->Key, KeyStart, KeyLen);
+        Item->Key[KeyLen] = '\0';
+        CopyMem (Item->Word, WordStart, WordLen);
+        Item->Word[WordLen] = '\0';
+      }
+    }
+
+    Line = Nl;
+    while ((Line < End) && ((*Line == '\n') || (*Line == '\r') || (*Line == '\0'))) {
+      Line++;
+    }
+  }
+
+  Ime->MruDirty = FALSE;
+  FreePool (Buf);
+}
+
+VOID
+UiImeSaveMru (
+  IN OUT UI_IME_STATE  *Ime,
+  IN     CONST CHAR16  *MruPath
+  )
+{
+  CHAR8  *OutBuf;
+  UINTN  Cap = UI_IME_MRU_MAX * (UI_IME_MRU_KEY_BYTES + UI_IME_CAND_BYTES + 2);
+  UINTN  Len = 0;
+  UINTN  Idx;
+
+  if ((Ime == NULL) || (MruPath == NULL) || !Ime->MruDirty || (Ime->MruCount == 0)) {
+    return;
+  }
+
+  OutBuf = AllocateZeroPool (Cap);
+  if (OutBuf == NULL) {
+    return;
+  }
+
+  for (Idx = 0; Idx < Ime->MruCount; Idx++) {
+    UINTN  KLen = AsciiStrLen (Ime->Mru[Idx].Key);
+    UINTN  WLen = AsciiStrLen (Ime->Mru[Idx].Word);
+    if ((KLen == 0) || (WLen == 0) || ((Len + KLen + WLen + 2) >= Cap)) {
+      continue;
+    }
+
+    CopyMem (OutBuf + Len, Ime->Mru[Idx].Key, KLen);
+    Len += KLen;
+    OutBuf[Len++] = '\t';
+    CopyMem (OutBuf + Len, Ime->Mru[Idx].Word, WLen);
+    Len += WLen;
+    OutBuf[Len++] = '\n';
+  }
+
+  if (Len > 0) {
+    if (!EFI_ERROR (AgentWriteFileToEsp (MruPath, OutBuf, Len))) {
+      Ime->MruDirty = FALSE;
+    }
+  }
+
+  FreePool (OutBuf);
 }

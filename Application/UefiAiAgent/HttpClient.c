@@ -2022,6 +2022,7 @@ IsRetryableHttpTransportError (
   )
 {
   if ((Status == EFI_ABORTED) ||
+      (Status == EFI_CONNECTION_FIN) ||
       (Status == EFI_CONNECTION_RESET) ||
       (Status == EFI_NO_RESPONSE) ||
       (Status == EFI_PROTOCOL_ERROR))
@@ -2592,7 +2593,8 @@ AgentHttpPostJsonStream (
                               ? "Plain HTTP Access Denied"
                               : "Firmware HttpDxe failed without callback";
         AttemptErrStatus    = Status;
-      } else if ((CbCtx.LastTcpStatus == EFI_SUCCESS) &&
+      } else if (((CbCtx.LastTcpStatus == EFI_SUCCESS) ||
+                  IsRetryableHttpTransportError (CbCtx.LastTcpStatus, IsPlainHttp)) &&
                  IsRetryableHttpTransportError (Status, IsPlainHttp) &&
                  (Attempt + 1 < 4) &&
                  EFI_ERROR (gBS->CheckEvent (OverallTimer)))
@@ -2602,7 +2604,18 @@ AgentHttpPostJsonStream (
         AttemptErrStatus    = Status;
       } else {
         if (EFI_ERROR (CbCtx.LastTlsStatus) && (CbCtx.LastTlsStatus != EFI_NOT_STARTED)) {
-          if (EffectiveTlsVerify) {
+          if ((CbCtx.LastTlsStatus == EFI_CONNECTION_FIN) ||
+              (CbCtx.LastTlsStatus == EFI_CONNECTION_RESET))
+          {
+            AsciiSPrint (
+              Response->ErrorDetail,
+              sizeof (Response->ErrorDetail),
+              "TLS handshake interrupted by peer: %r [DNS=%r TCP=%r]",
+              CbCtx.LastTlsStatus,
+              CbCtx.LastDnsStatus,
+              CbCtx.LastTcpStatus
+              );
+          } else if (EffectiveTlsVerify) {
             AsciiSPrint (
               Response->ErrorDetail,
               sizeof (Response->ErrorDetail),

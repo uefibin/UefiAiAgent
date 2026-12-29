@@ -60,6 +60,7 @@ typedef struct {
   INT32                DisplayMode;
   UINT32               DisplayAspect1000;
   UINT32               DisplayScalePct;
+  BOOLEAN              TouchpadNaturalScroll;
   BOOLEAN              LoadedFromFile;
   CHAR16               LoadedPath[128];
   AGENT_MODEL_PROFILE  Models[AGENT_MAX_MODELS];

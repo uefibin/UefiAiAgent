@@ -65,3 +65,4 @@
 
 [Components]
   UefiAiAgentPkg/Application/UefiAiAgent/UefiAiAgent.inf
+  UefiAiAgentPkg/Drivers/UefiMcpDxe/UefiMcpDxe.inf

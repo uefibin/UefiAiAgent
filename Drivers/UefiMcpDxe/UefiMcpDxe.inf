@@ -1,0 +1,102 @@
+## @file
+#  Headless resident UEFI MCP Daemon (UEFI_DRIVER) exposing 39 native tools +
+#  Lua 5.4 + TinyCC + screen_capture / key_inject / console_capture over TCP
+#  JSON-RPC 2.0 (NDJSON) for remote BIOS Setup and UEFI Shell diagnostics.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = UefiMcpDxe
+  FILE_GUID                      = 8B4E2A91-6D3C-4F18-9A72-3C5E8F1D2A4B
+  MODULE_TYPE                    = UEFI_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMcpDriverEntry
+  UNLOAD_IMAGE                   = UefiMcpDriverUnload
+
+[Sources]
+  McpMain.c
+  McpTcpServer.c
+  McpDiagTools.c
+  ../../Application/UefiAiAgent/Common.c
+  ../../Application/UefiAiAgent/Json.c
+  ../../Application/UefiAiAgent/PolicyAudit.c
+  ../../Application/UefiAiAgent/Tools/ToolRegistry.c
+  ../../Application/UefiAiAgent/Tools/ToolSysInfo.c
+  ../../Application/UefiAiAgent/Tools/ToolPci.c
+  ../../Application/UefiAiAgent/Tools/ToolUsb.c
+  ../../Application/UefiAiAgent/Tools/ToolFs.c
+  ../../Application/UefiAiAgent/Tools/ToolNvram.c
+  ../../Application/UefiAiAgent/Tools/ToolHii.c
+  ../../Application/UefiAiAgent/Tools/ToolNetPower.c
+  ../../Application/UefiAiAgent/Tools/SafeHwAccess.c
+  ../../Application/UefiAiAgent/Tools/ToolHwAccess.c
+  ../../Application/UefiAiAgent/Tools/ToolCpu.c
+  ../../Application/UefiAiAgent/Tools/ToolStorage.c
+  ../../Application/UefiAiAgent/Tools/ToolLua.c
+  ../../Application/UefiAiAgent/Tools/ToolTcc.c
+
+[Sources.X64]
+  ../../Application/UefiAiAgent/Tools/X64/SafeHwAccess.nasm
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  NetworkPkg/NetworkPkg.dec
+  UefiAiAgentPkg/UefiAiAgentPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  DebugLib
+  DevicePathLib
+  NetLib
+  IoLib
+  Lua54Lib
+  TccLib
+
+[Protocols]
+  gEfiTcp4ServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiTcp4ProtocolGuid                          ## SOMETIMES_CONSUMES
+  gEfiIp4Config2ProtocolGuid                    ## SOMETIMES_CONSUMES
+  gEfiSimpleNetworkProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiGraphicsOutputProtocolGuid                ## SOMETIMES_CONSUMES
+  gEfiSimpleTextInProtocolGuid                  ## SOMETIMES_CONSUMES
+  gEfiSimpleTextInputExProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiSimpleTextOutProtocolGuid                 ## SOMETIMES_CONSUMES
+  gEfiSimpleFileSystemProtocolGuid              ## SOMETIMES_CONSUMES
+  gEfiLoadedImageProtocolGuid                   ## CONSUMES
+  gEfiSmbiosProtocolGuid                        ## SOMETIMES_CONSUMES
+  gEfiPciIoProtocolGuid                         ## SOMETIMES_CONSUMES
+  gEfiUsbIoProtocolGuid                         ## SOMETIMES_CONSUMES
+  gEfiBlockIoProtocolGuid                       ## SOMETIMES_CONSUMES
+  gEfiDevicePathToTextProtocolGuid              ## SOMETIMES_CONSUMES
+  gEfiDevicePathProtocolGuid                    ## SOMETIMES_CONSUMES
+  gEfiFirmwareVolume2ProtocolGuid               ## SOMETIMES_CONSUMES
+  gEfiHiiDatabaseProtocolGuid                   ## SOMETIMES_CONSUMES
+  gEfiHiiConfigRoutingProtocolGuid              ## SOMETIMES_CONSUMES
+  gEfiHiiStringProtocolGuid                     ## SOMETIMES_CONSUMES
+  gEfiNvmExpressPassThruProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiAtaPassThruProtocolGuid                   ## SOMETIMES_CONSUMES
+  gEfiIp6ConfigProtocolGuid                     ## SOMETIMES_CONSUMES
+  gEfiHttpServiceBindingProtocolGuid            ## SOMETIMES_CONSUMES
+  gEfiTlsServiceBindingProtocolGuid             ## SOMETIMES_CONSUMES
+  gEdkIIUsbEthProtocolGuid                      ## SOMETIMES_CONSUMES
+  gEfiHttpProtocolGuid                          ## SOMETIMES_CONSUMES
+  gEfiTlsProtocolGuid                           ## SOMETIMES_CONSUMES
+
+[Guids]
+  gEfiEventExitBootServicesGuid                 ## CONSUMES
+  gEfiFileInfoGuid                              ## CONSUMES
+  gEfiFileSystemInfoGuid                        ## SOMETIMES_CONSUMES
+  gEfiAcpi20TableGuid                           ## SOMETIMES_CONSUMES
+  gEfiAcpiTableGuid                             ## SOMETIMES_CONSUMES
+  gEfiGlobalVariableGuid                        ## SOMETIMES_CONSUMES
+  gUefiAiAgentPkgTokenSpaceGuid                 ## SOMETIMES_CONSUMES

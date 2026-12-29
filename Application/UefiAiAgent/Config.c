@@ -487,10 +487,11 @@ AgentConfigInitDefaults (
   Config->AutoApprove       = FALSE;
   Config->UseStaticIp       = FALSE;
   Config->PreferIpv6        = FALSE;
-  Config->DisplayMode       = -1;
-  Config->DisplayAspect1000 = 0;
-  Config->DisplayScalePct   = 0;
-  Config->LoadedFromFile    = FALSE;
+  Config->DisplayMode           = -1;
+  Config->DisplayAspect1000     = 0;
+  Config->DisplayScalePct       = 0;
+  Config->TouchpadNaturalScroll = TRUE;
+  Config->LoadedFromFile        = FALSE;
 }
 
 STATIC
@@ -633,6 +634,8 @@ ApplyGlobalKeyValue (
     if (AgentParseDisplayScalePct (Val, &Scale)) {
       Config->DisplayScalePct = Scale;
     }
+  } else if (AgentAsciiStriCmp (Key, "touchpad_natural_scroll") == 0) {
+    Config->TouchpadNaturalScroll = ParseBoolValue (Val);
   }
 }
 

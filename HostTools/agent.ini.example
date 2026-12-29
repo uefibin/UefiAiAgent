@@ -55,6 +55,8 @@ font_path = \EFI\AiAgent\uifont.bin
 # Optional display tuning (auto | W:H, e.g. 16:9; auto | 100..300)
 # display_aspect = auto
 # display_scale = auto
+# Touchpad two-finger natural scroll direction (true | false)
+touchpad_natural_scroll = true
 
 [network]
 # Optional HTTP/HTTPS reverse proxy base URL (forwards with X-Original-Url header)
