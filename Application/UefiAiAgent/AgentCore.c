@@ -342,7 +342,7 @@ GetContextMaxBytes (
   IN CONST AGENT_CORE_CTX  *Ctx
   )
 {
-  UINTN  Kb = (Ctx != NULL) ? (UINTN)Ctx->Config.ContextMaxKb : 64U;
+  UINTN  Kb = (Ctx != NULL) ? (UINTN)Ctx->Config.ContextMaxKb : 256U;
 
   if (Kb < 8U) {
     Kb = 8U;
@@ -502,6 +502,7 @@ ResetCurrentSessionInMemory (
   Ctx->CompactCount          = 0;
   Ctx->LastUserPrompt[0]     = '\0';
   Ctx->CustomSessionTitle[0] = '\0';
+  Ctx->SessionExportPath[0]  = '\0';
   Ctx->RecentCallCount       = 0;
   Ctx->RecentCallWrite       = 0;
   ZeroMem (Ctx->RecentCalls, sizeof (Ctx->RecentCalls));
@@ -1489,7 +1490,7 @@ HandleSlashCommand (
       "/save [title]       Save current session into UEFI NVRAM\n"
       "/new                Save current slot & start a clean session\n"
       "/compact [focus]    Compress earlier history into compact context\n"
-      "/context [kb|auto on|off]  Inspect or adjust context budget (8..512 KB)\n"
+      "/context [kb|auto on|off]  Inspect or adjust context budget (8..1024 KB)\n"
       "/retry              Re-run the last user prompt from clean turn state\n"
       "/continue           Resume interrupted turn keeping completed tool results\n"
       "/undo               Remove the last user turn & its tool outputs\n"
@@ -1763,8 +1764,9 @@ HandleSlashCommand (
 
       FreePool (LoadedMsgs);
       SanitizeHistoryBeforeRequest (Ctx);
-      Ctx->ActiveSessionSlot  = TargetSlot;
-      Ctx->SessionTotalTokens = Info.TotalTokens;
+      Ctx->ActiveSessionSlot    = TargetSlot;
+      Ctx->SessionExportPath[0] = '\0';
+      Ctx->SessionTotalTokens   = Info.TotalTokens;
       CopyAsciiSafeCore (Ctx->CustomSessionTitle, sizeof (Ctx->CustomSessionTitle), Info.Title);
       if (Info.Model[0] != '\0') {
         if (AgentConfigSelectModelByName (&Ctx->Config, Info.Model)) {
@@ -1921,7 +1923,7 @@ HandleSlashCommand (
         Msg,
         sizeof (Msg),
         "Context usage: %u / %u KB (%u%%), active %u / total %u msgs, Compacts: %u, AutoCompact: %a\n"
-        "Set via '/context <8..512>' or '/context auto <on|off>'.",
+        "Set via '/context <8..1024>' or '/context auto <on|off>'.",
         (UINT32)((UsedBytes + 1023U) / 1024U),
         Ctx->Config.ContextMaxKb,
         (UINT32)Pct,
@@ -1949,14 +1951,14 @@ HandleSlashCommand (
       AgentUiAppendMessage (MSG_SYSTEM, "CONTEXT", Ctx->Config.AutoCompact ? "Auto-compact: ON" : "Auto-compact: OFF");
     } else {
       UINT64  Val = 0;
-      if (AgentParseUint64 (Arg, &Val) && (Val >= 8ULL) && (Val <= 512ULL)) {
+      if (AgentParseUint64 (Arg, &Val) && (Val >= 8ULL) && (Val <= 1024ULL)) {
         CHAR8  Msg[96];
         Ctx->Config.ContextMaxKb = (UINT32)Val;
         AgentUiUpdateConfig (&Ctx->Config);
         AsciiSPrint (Msg, sizeof (Msg), "Context budget updated -> %u KB", Ctx->Config.ContextMaxKb);
         AgentUiAppendMessage (MSG_SYSTEM, "CONTEXT", Msg);
       } else {
-        AgentUiAppendMessage (MSG_ERROR, "CONTEXT", "Usage: /context [<8..512>|auto <on|off>]");
+        AgentUiAppendMessage (MSG_ERROR, "CONTEXT", "Usage: /context [<8..1024>|auto <on|off>]");
       }
     }
 
@@ -2786,20 +2788,64 @@ HandleSlashCommand (
     }
 
     if (*PathArg == '\0') {
-      Status = AgentUiExportChatMarkdown (L"\\EFI\\AiAgent\\chat_export.md");
-      if (EFI_ERROR (Status)) {
-        AgentUiAppendMessage (MSG_ERROR, "EXPORT", "Failed to write \\EFI\\AiAgent\\chat_export.md");
+      CHAR8  MsgBuf[192];
+
+      if (Ctx->SessionExportPath[0] == '\0') {
+        EFI_TIME  Now;
+        STATIC UINT32  mExportSeq = 0;
+
+        ZeroMem (&Now, sizeof (Now));
+        if (!EFI_ERROR (gRT->GetTime (&Now, NULL)) && (Now.Year > 0)) {
+          AsciiSPrint (
+            Ctx->SessionExportPath,
+            sizeof (Ctx->SessionExportPath),
+            "\\EFI\\AiAgent\\exports\\session_%02u_%04u%02u%02u_%02u%02u%02u.md",
+            (UINT32)(Ctx->ActiveSessionSlot + 1),
+            (UINT32)Now.Year,
+            (UINT32)Now.Month,
+            (UINT32)Now.Day,
+            (UINT32)Now.Hour,
+            (UINT32)Now.Minute,
+            (UINT32)Now.Second
+            );
+        } else {
+          mExportSeq++;
+          AsciiSPrint (
+            Ctx->SessionExportPath,
+            sizeof (Ctx->SessionExportPath),
+            "\\EFI\\AiAgent\\exports\\session_%02u_%06u.md",
+            (UINT32)(Ctx->ActiveSessionSlot + 1),
+            mExportSeq
+            );
+        }
+      }
+
+      if (!EFI_ERROR (AgentUtf8ToUcs2 (Ctx->SessionExportPath, &PathUcs2)) && (PathUcs2 != NULL)) {
+        Status = AgentUiExportChatMarkdown (PathUcs2);
+        FreePool (PathUcs2);
       } else {
-        AgentUiAppendMessage (MSG_SYSTEM, "EXPORT", "Saved conversation to \\EFI\\AiAgent\\chat_export.md");
+        Status = EFI_OUT_OF_RESOURCES;
+      }
+
+      if (EFI_ERROR (Status)) {
+        AsciiSPrint (MsgBuf, sizeof (MsgBuf), "Failed to write %a (%r)", Ctx->SessionExportPath, Status);
+        AgentUiAppendMessage (MSG_ERROR, "EXPORT", MsgBuf);
+      } else {
+        AsciiSPrint (MsgBuf, sizeof (MsgBuf), "Saved conversation to %a", Ctx->SessionExportPath);
+        AgentUiAppendMessage (MSG_SYSTEM, "EXPORT", MsgBuf);
       }
     } else if (!EFI_ERROR (AgentUtf8ToUcs2 (PathArg, &PathUcs2))) {
+      CHAR8  MsgBuf[192];
+
       Status = AgentUiExportChatMarkdown (PathUcs2);
       FreePool (PathUcs2);
-      AgentUiAppendMessage (
-        EFI_ERROR (Status) ? MSG_ERROR : MSG_SYSTEM,
-        "EXPORT",
-        EFI_ERROR (Status) ? "Export failed" : "Conversation exported."
-        );
+      if (EFI_ERROR (Status)) {
+        AsciiSPrint (MsgBuf, sizeof (MsgBuf), "Failed to write %a (%r)", PathArg, Status);
+        AgentUiAppendMessage (MSG_ERROR, "EXPORT", MsgBuf);
+      } else {
+        AsciiSPrint (MsgBuf, sizeof (MsgBuf), "Saved conversation to %a", PathArg);
+        AgentUiAppendMessage (MSG_SYSTEM, "EXPORT", MsgBuf);
+      }
     }
 
     return;
@@ -3279,15 +3325,30 @@ RunAgentReActLoop (
       break;
     }
 
-    if (Ctx->Config.AutoCompact &&
-        (Ctx->HistoryCount > 4) &&
-        ((ComputeHistoryTotalBytes (Ctx) > GetContextMaxBytes (Ctx)) ||
-         (Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 6)))
     {
-      CHAR8  CompactReport[192];
-      CompactReport[0] = '\0';
-      if (CompactConversationHistory (Ctx, NULL, TRUE, FALSE, CompactReport, sizeof (CompactReport))) {
-        AgentUiAppendMessage (MSG_SYSTEM, "AUTO-COMPACT", CompactReport);
+      UINTN  ActiveStart;
+      UINTN  ActiveMsgs;
+
+      while ((Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 8U) && (GetActiveHistoryStartIdx (Ctx) > 1U)) {
+        UINTN  PrevCount = Ctx->HistoryCount;
+        EvictOldestAtomicGroup (Ctx);
+        if (Ctx->HistoryCount >= PrevCount) {
+          break;
+        }
+      }
+
+      ActiveStart = GetActiveHistoryStartIdx (Ctx);
+      ActiveMsgs  = (Ctx->HistoryCount > ActiveStart) ? (Ctx->HistoryCount - ActiveStart) : 0U;
+      if (Ctx->Config.AutoCompact &&
+          (ActiveMsgs > 4U) &&
+          ((ComputeHistoryTotalBytes (Ctx) > GetContextMaxBytes (Ctx)) ||
+           (ActiveMsgs >= 120U)))
+      {
+        CHAR8  CompactReport[192];
+        CompactReport[0] = '\0';
+        if (CompactConversationHistory (Ctx, NULL, TRUE, FALSE, CompactReport, sizeof (CompactReport))) {
+          AgentUiAppendMessage (MSG_SYSTEM, "AUTO-COMPACT", CompactReport);
+        }
       }
     }
 
@@ -3309,6 +3370,14 @@ RunAgentReActLoop (
       }
 
       LlmSlice = BuildActiveLlmSlice (Ctx, &SliceCount);
+      AgentRuntimeLog (
+        "LLM_REQ",
+        "step=%u msgs=%u model=%a stream=%u",
+        (UINT32)Step,
+        (UINT32)((LlmSlice != NULL) ? SliceCount : Ctx->HistoryCount),
+        Ctx->Config.Model,
+        Ctx->Config.StreamEnabled ? 1U : 0U
+        );
       AgentUiSetBusyPump (TRUE);
       Status = AgentLlmChatStream (
                  &Ctx->Config,
@@ -3323,6 +3392,15 @@ RunAgentReActLoop (
                  &LlmRes
                  );
       AgentUiSetBusyPump (FALSE);
+      AgentRuntimeLog (
+        "LLM_RESP",
+        "status=%r ok=%u tools=%u tokens=%u err=%a",
+        Status,
+        LlmRes.Success ? 1U : 0U,
+        (UINT32)LlmRes.ToolCallCount,
+        (UINT32)LlmRes.TotalTokens,
+        LlmRes.ErrorMessage
+        );
       if (LlmSlice != NULL) {
         FreePool (LlmSlice);
       }
@@ -3509,6 +3587,19 @@ RunAgentReActLoop (
           BOOLEAN     HadErr;
           BOOLEAN     MutatedState;
 
+          AgentRuntimeLog (
+            "TOOL_PRE",
+            "name=%a args_len=%u",
+            (Tc->Name != NULL) ? Tc->Name : "?",
+            (Tc->ArgumentsJson != NULL) ? (UINT32)AsciiStrLen (Tc->ArgumentsJson) : 0U
+            );
+          if ((Tc->ArgumentsJson != NULL) && (*Tc->ArgumentsJson != '\0') &&
+              (AgentAsciiStriCmp (Tc->Name, "c_compile") != 0) &&
+              (AgentAsciiStriCmp (Tc->Name, "lua_exec") != 0))
+          {
+            AgentRuntimeLogBlock ("TOOL_ARGS", (Tc->Name != NULL) ? Tc->Name : "args", Tc->ArgumentsJson, 512U);
+          }
+
           if (CanPumpTool) {
             AgentUiSetBusyPump (TRUE);
           }
@@ -3519,6 +3610,14 @@ RunAgentReActLoop (
           }
 
           HadErr       = EFI_ERROR (ExecSt) || ((ToolOut.Data != NULL) && (AgentAsciiStrStr (ToolOut.Data, "\"error\":") != NULL));
+          AgentRuntimeLog (
+            "TOOL_POST",
+            "name=%a status=%r out_len=%u err=%u",
+            (Tc->Name != NULL) ? Tc->Name : "?",
+            ExecSt,
+            (UINT32)ToolOut.Length,
+            HadErr ? 1U : 0U
+            );
           MutatedState = (Def->Safety != TOOL_SAFE_READONLY);
           CheckAndRecordLoopGuard (Ctx, Tc->Name, Tc->ArgumentsJson, TRUE, HadErr, MutatedState);
           if ((AgentAsciiStriCmp (Tc->Name, "memory_save") == 0) && !HadErr) {
@@ -3553,15 +3652,30 @@ RunAgentReActLoop (
 
       AgentUiSetStatus ("Summarizing findings...", TRUE);
       AgentUiRender ();
-      if (Ctx->Config.AutoCompact &&
-          (Ctx->HistoryCount > 4) &&
-          ((ComputeHistoryTotalBytes (Ctx) > GetContextMaxBytes (Ctx)) ||
-           (Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 6)))
       {
-        CHAR8  CompactReport[192];
-        CompactReport[0] = '\0';
-        if (CompactConversationHistory (Ctx, NULL, TRUE, FALSE, CompactReport, sizeof (CompactReport))) {
-          AgentUiAppendMessage (MSG_SYSTEM, "AUTO-COMPACT", CompactReport);
+        UINTN  ActiveStart;
+        UINTN  ActiveMsgs;
+
+        while ((Ctx->HistoryCount >= AGENT_MAX_HISTORY_MESSAGES - 8U) && (GetActiveHistoryStartIdx (Ctx) > 1U)) {
+          UINTN  PrevCount = Ctx->HistoryCount;
+          EvictOldestAtomicGroup (Ctx);
+          if (Ctx->HistoryCount >= PrevCount) {
+            break;
+          }
+        }
+
+        ActiveStart = GetActiveHistoryStartIdx (Ctx);
+        ActiveMsgs  = (Ctx->HistoryCount > ActiveStart) ? (Ctx->HistoryCount - ActiveStart) : 0U;
+        if (Ctx->Config.AutoCompact &&
+            (ActiveMsgs > 4U) &&
+            ((ComputeHistoryTotalBytes (Ctx) > GetContextMaxBytes (Ctx)) ||
+             (ActiveMsgs >= 120U)))
+        {
+          CHAR8  CompactReport[192];
+          CompactReport[0] = '\0';
+          if (CompactConversationHistory (Ctx, NULL, TRUE, FALSE, CompactReport, sizeof (CompactReport))) {
+            AgentUiAppendMessage (MSG_SYSTEM, "AUTO-COMPACT", CompactReport);
+          }
         }
       }
 

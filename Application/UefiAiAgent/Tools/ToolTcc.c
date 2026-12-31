@@ -7,6 +7,7 @@
 
 #include "AgentTools.h"
 #include "AgentPolicy.h"
+#include "AgentSafeHw.h"
 #include "AgentTcc.h"
 #include <Library/DevicePathLib.h>
 #include <Protocol/LoadedImage.h>
@@ -191,6 +192,7 @@ RunEfiImageCaptured (
   IN  CONST UINT8   *MemBuf OPTIONAL,
   IN  UINTN         MemSize,
   IN  CONST CHAR8   *ArgsUtf8 OPTIONAL,
+  IN  UINT32        TimeoutSec,
   OUT AGENT_STRBUF  *ResultJson
   )
 {
@@ -212,10 +214,48 @@ RunEfiImageCaptured (
   BOOLEAN                          Swapped    = FALSE;
   EFI_STATUS                       LoadSt;
   EFI_STATUS                       StartSt    = EFI_SUCCESS;
+  AGENT_SAFE_FAULT_INFO            FaultInfo;
+  UINTN                            LoadedBase = 0;
+  UINT64                           LoadedSize = 0;
   CHAR8                            StText[64];
 
+  ZeroMem (&FaultInfo, sizeof (FaultInfo));
+  AgentRuntimeLog (
+    "EFI_LOAD_PRE",
+    "src=%a mem_size=%u args=%a",
+    (FilePath != NULL) ? FilePath : "<mem>",
+    (UINT32)MemSize,
+    (ArgsUtf8 != NULL) ? ArgsUtf8 : ""
+    );
   if ((MemBuf != NULL) && (MemSize > 0)) {
-    LoadSt = gBS->LoadImage (FALSE, gImageHandle, NULL, (VOID *)MemBuf, MemSize, &ImgHandle);
+    #pragma pack(push, 1)
+    struct {
+      MEMMAP_DEVICE_PATH        MemMap;
+      EFI_DEVICE_PATH_PROTOCOL  End;
+    } MemDp;
+    #pragma pack(pop)
+
+    ZeroMem (&MemDp, sizeof (MemDp));
+    MemDp.MemMap.Header.Type    = HARDWARE_DEVICE_PATH;
+    MemDp.MemMap.Header.SubType = HW_MEMMAP_DP;
+    SetDevicePathNodeLength (&MemDp.MemMap.Header, sizeof (MemDp.MemMap));
+    MemDp.MemMap.MemoryType      = EfiLoaderData;
+    MemDp.MemMap.StartingAddress = (EFI_PHYSICAL_ADDRESS)(UINTN)MemBuf;
+    MemDp.MemMap.EndingAddress   = (EFI_PHYSICAL_ADDRESS)(UINTN)(MemBuf + MemSize - 1);
+    SetDevicePathEndNode (&MemDp.End);
+
+    LoadSt = gBS->LoadImage (
+                    FALSE,
+                    gImageHandle,
+                    (EFI_DEVICE_PATH_PROTOCOL *)&MemDp,
+                    (VOID *)MemBuf,
+                    MemSize,
+                    &ImgHandle
+                    );
+    if (EFI_ERROR (LoadSt) && (LoadSt != EFI_SECURITY_VIOLATION)) {
+      ImgHandle = NULL;
+      LoadSt    = gBS->LoadImage (FALSE, gImageHandle, NULL, (VOID *)MemBuf, MemSize, &ImgHandle);
+    }
   } else if ((FilePath != NULL) && (*FilePath != '\0')) {
     LoadSt = ResolveVolumeAndPath (FilePath, &FsHandle, &Path16);
     if (EFI_ERROR (LoadSt) || (FsHandle == NULL) || (Path16 == NULL)) {
@@ -236,29 +276,53 @@ RunEfiImageCaptured (
   }
 
   if (EFI_ERROR (LoadSt) || (ImgHandle == NULL)) {
+    AgentRuntimeLog (
+      "EFI_LOAD_POST",
+      "status=%r handle=0x%lx base=0x0 size=0x0",
+      LoadSt,
+      (UINT64)(UINTN)ImgHandle
+      );
     if (Path16 != NULL) FreePool (Path16);
     AgentAuditRecordGeneric ("efi_run", (FilePath != NULL) ? FilePath : "<mem>", FALSE);
     return AgentStrBufAppendFmt (ResultJson, "{\"status\":\"load_error\",\"error\":\"LoadImage failed: %r\"}", LoadSt);
   }
 
-  if ((ArgsUtf8 != NULL) && (*ArgsUtf8 != '\0') &&
-      !EFI_ERROR (gBS->HandleProtocol (ImgHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImg)) &&
+  if (!EFI_ERROR (gBS->HandleProtocol (ImgHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImg)) &&
       (LoadedImg != NULL))
   {
-    CHAR16  *Args16 = NULL;
-    if (!EFI_ERROR (AgentUtf8ToUcs2 (ArgsUtf8, &Args16)) && (Args16 != NULL)) {
-      CONST CHAR16  *ImgName = (Path16 != NULL) ? Path16 : L"app.efi";
-      UINTN         OptSz    = (StrLen (ImgName) + StrLen (Args16) + 4U) * sizeof (CHAR16);
-      OptBuf = AllocateZeroPool (OptSz);
-      if (OptBuf != NULL) {
-        UnicodeSPrint (OptBuf, OptSz, L"%s %s", ImgName, Args16);
-        LoadedImg->LoadOptions     = OptBuf;
-        LoadedImg->LoadOptionsSize = (UINT32)StrSize (OptBuf);
-      }
+    LoadedBase = (UINTN)LoadedImg->ImageBase;
+    LoadedSize = LoadedImg->ImageSize;
+    if ((ArgsUtf8 != NULL) && (*ArgsUtf8 != '\0')) {
+      CHAR16  *Args16 = NULL;
+      if (!EFI_ERROR (AgentUtf8ToUcs2 (ArgsUtf8, &Args16)) && (Args16 != NULL)) {
+        CONST CHAR16  *ImgName = (Path16 != NULL) ? Path16 : L"app.efi";
+        UINTN         OptSz    = (StrLen (ImgName) + StrLen (Args16) + 4U) * sizeof (CHAR16);
+        OptBuf = AllocateZeroPool (OptSz);
+        if (OptBuf != NULL) {
+          UnicodeSPrint (OptBuf, OptSz, L"%s %s", ImgName, Args16);
+          LoadedImg->LoadOptions     = OptBuf;
+          LoadedImg->LoadOptionsSize = (UINT32)StrSize (OptBuf);
+        }
 
-      FreePool (Args16);
+        FreePool (Args16);
+      }
     }
   }
+
+  AgentRuntimeLog (
+    "EFI_LOAD_POST",
+    "status=%r handle=0x%lx base=0x%lx size=0x%lx",
+    LoadSt,
+    (UINT64)(UINTN)ImgHandle,
+    (UINT64)LoadedBase,
+    LoadedSize
+    );
+  AgentRuntimeLog (
+    "EFI_START_PRE",
+    "handle=0x%lx base=0x%lx",
+    (UINT64)(UINTN)ImgHandle,
+    (UINT64)LoadedBase
+    );
 
   Cap = AllocateZeroPool (sizeof (*Cap));
   if (Cap != NULL) {
@@ -298,7 +362,15 @@ RunEfiImageCaptured (
   {
     UINTN   ExitDataSz = 0;
     CHAR16  *ExitData  = NULL;
-    StartSt = gBS->StartImage (ImgHandle, &ExitDataSz, &ExitData);
+    UINT32  EffTimeout = (TimeoutSec == 0U) ? 30U : ((TimeoutSec > 300U) ? 300U : TimeoutSec);
+    StartSt = AgentSafeStartImage (
+                ImgHandle,
+                &ExitDataSz,
+                &ExitData,
+                EffTimeout,
+                Swapped ? OrigIn : gST->ConIn,
+                &FaultInfo
+                );
     if (ExitData != NULL) {
       FreePool (ExitData);
     }
@@ -317,13 +389,73 @@ RunEfiImageCaptured (
   if (OptBuf != NULL) FreePool (OptBuf);
   if (Path16 != NULL) FreePool (Path16);
 
-  AgentAuditRecordGeneric ("efi_run", (FilePath != NULL) ? FilePath : "<mem>", !EFI_ERROR (StartSt));
-  AsciiSPrint (StText, sizeof (StText), "%r", StartSt);
-  AgentStrBufAppend (ResultJson, "{\"status\":");
-  JsonEscapeAppend (ResultJson, StText);
-  AgentStrBufAppendFmt (ResultJson, ",\"exit_code\":%ld,\"output\":", (INT64)StartSt);
-  JsonEscapeAppend (ResultJson, ((Cap != NULL) && (Cap->Buffer.Data != NULL)) ? Cap->Buffer.Data : "");
-  AgentStrBufAppendFmt (ResultJson, ",\"truncated\":%a}", ((Cap != NULL) && Cap->Truncated) ? "true" : "false");
+  AgentRuntimeLog (
+    "EFI_START_POST",
+    "status=%r faulted=%u to=%u cancel=%u ms=%u vec=%u(%a) rip=0x%lx err=0x%lx cr2=0x%lx out_len=%u",
+    StartSt,
+    FaultInfo.Faulted ? 1U : 0U,
+    FaultInfo.TimedOut ? 1U : 0U,
+    FaultInfo.Cancelled ? 1U : 0U,
+    FaultInfo.ElapsedMs,
+    FaultInfo.Vector,
+    AgentSafeFaultName (FaultInfo.Vector),
+    FaultInfo.Rip,
+    FaultInfo.ErrorCode,
+    FaultInfo.Cr2,
+    (Cap != NULL) ? (UINT32)Cap->Buffer.Length : 0U
+    );
+
+  if (FaultInfo.Faulted) {
+    CHAR8  ImgOffBuf[32];
+
+    ImgOffBuf[0] = '\0';
+    if ((LoadedBase != 0) && (LoadedSize > 0) &&
+        (FaultInfo.Rip >= (UINT64)LoadedBase) &&
+        (FaultInfo.Rip < ((UINT64)LoadedBase + LoadedSize)))
+    {
+      AsciiSPrint (ImgOffBuf, sizeof (ImgOffBuf), "0x%lx", FaultInfo.Rip - (UINT64)LoadedBase);
+    }
+
+    AgentAuditRecordGeneric ("efi_run_fault", (FilePath != NULL) ? FilePath : "<mem>", FALSE);
+    AgentStrBufAppendFmt (
+      ResultJson,
+      "{\"status\":\"cpu_exception\",\"exception\":\"%a\",\"vector\":%u,"
+      "\"rip\":\"0x%lx\",\"error_code\":\"0x%lx\",\"cr2\":\"0x%lx\","
+      "\"image_base\":\"0x%lx\",\"image_offset\":\"%a\",\"elapsed_ms\":%u,\"output\":",
+      AgentSafeFaultName (FaultInfo.Vector),
+      FaultInfo.Vector,
+      FaultInfo.Rip,
+      FaultInfo.ErrorCode,
+      FaultInfo.Cr2,
+      (UINT64)LoadedBase,
+      ImgOffBuf,
+      FaultInfo.ElapsedMs
+      );
+    JsonEscapeAppend (ResultJson, ((Cap != NULL) && (Cap->Buffer.Data != NULL)) ? Cap->Buffer.Data : "");
+    AgentStrBufAppendFmt (ResultJson, ",\"truncated\":%a}", ((Cap != NULL) && Cap->Truncated) ? "true" : "false");
+  } else if (FaultInfo.TimedOut || FaultInfo.Cancelled) {
+    AgentAuditRecordGeneric (
+      FaultInfo.Cancelled ? "efi_run_cancel" : "efi_run_timeout",
+      (FilePath != NULL) ? FilePath : "<mem>",
+      FALSE
+      );
+    AgentStrBufAppendFmt (
+      ResultJson,
+      "{\"status\":\"%a\",\"elapsed_ms\":%u,\"output\":",
+      FaultInfo.Cancelled ? "cancelled" : "timeout",
+      FaultInfo.ElapsedMs
+      );
+    JsonEscapeAppend (ResultJson, ((Cap != NULL) && (Cap->Buffer.Data != NULL)) ? Cap->Buffer.Data : "");
+    AgentStrBufAppendFmt (ResultJson, ",\"truncated\":%a}", ((Cap != NULL) && Cap->Truncated) ? "true" : "false");
+  } else {
+    AgentAuditRecordGeneric ("efi_run", (FilePath != NULL) ? FilePath : "<mem>", !EFI_ERROR (StartSt));
+    AsciiSPrint (StText, sizeof (StText), "%r", StartSt);
+    AgentStrBufAppend (ResultJson, "{\"status\":");
+    JsonEscapeAppend (ResultJson, StText);
+    AgentStrBufAppendFmt (ResultJson, ",\"exit_code\":%ld,\"output\":", (INT64)StartSt);
+    JsonEscapeAppend (ResultJson, ((Cap != NULL) && (Cap->Buffer.Data != NULL)) ? Cap->Buffer.Data : "");
+    AgentStrBufAppendFmt (ResultJson, ",\"truncated\":%a}", ((Cap != NULL) && Cap->Truncated) ? "true" : "false");
+  }
 
   if (Cap != NULL) {
     AgentStrBufFree (&Cap->Buffer);
@@ -367,7 +499,30 @@ ToolExecCCompile (
     mTccStageCb ("Compiling C (TinyCC)...");
   }
 
+  AgentRuntimeLog (
+    "TCC_PRE",
+    "subsys=%a entry=%a run=%u out=%a src=%a code_len=%u",
+    (Opts.Subsystem != NULL) ? Opts.Subsystem : "efiapp",
+    (Opts.EntrySymbol != NULL) ? Opts.EntrySymbol : "auto",
+    RunNow ? 1U : 0U,
+    (Opts.OutputPath != NULL) ? Opts.OutputPath : "<mem>",
+    (Opts.SourcePath != NULL) ? Opts.SourcePath : "<inline>",
+    (Opts.Code != NULL) ? (UINT32)AsciiStrLen (Opts.Code) : 0U
+    );
+  if ((Opts.Code != NULL) && (*Opts.Code != '\0')) {
+    AgentRuntimeLogBlock ("TCC_SRC", "c_code", Opts.Code, 4096U);
+  }
+
   Status = AgentTccCompile (&Opts, &Res);
+  AgentRuntimeLog (
+    "TCC_POST",
+    "ok=%u status=%r ms=%u size=%u entry=%a",
+    Res.Success ? 1U : 0U,
+    Status,
+    Res.CompileMs,
+    (UINT32)Res.ImageSize,
+    Res.EntryUsed
+    );
   if (EFI_ERROR (Status) || !Res.Success) {
     AgentAuditRecordGeneric ("c_compile", (Opts.OutputPath != NULL) ? Opts.OutputPath : "<mem>", FALSE);
     AgentStrBufAppend (ResultJson, "{\"status\":\"compile_error\",\"subsystem\":");
@@ -394,6 +549,13 @@ ToolExecCCompile (
 
   if (RunNow) {
     AGENT_STRBUF  RunOut;
+    UINT64        TmpTo      = 0;
+    UINT32        TimeoutSec = 30U;
+
+    if (AgentToolGetUint64 (Args, "timeout_sec", &TmpTo)) {
+      TimeoutSec = (TmpTo < 1ULL) ? 1U : ((TmpTo > 300ULL) ? 300U : (UINT32)TmpTo);
+    }
+
     if (mTccStageCb != NULL) {
       mTccStageCb ("Running compiled EFI...");
     }
@@ -404,6 +566,7 @@ ToolExecCCompile (
         Res.ImageData,
         Res.ImageSize,
         RunArgs,
+        TimeoutSec,
         &RunOut
         );
       AgentStrBufAppend (ResultJson, ",\"run_result\":");
@@ -424,12 +587,18 @@ ToolExecEfiRun (
   OUT AGENT_STRBUF      *ResultJson
   )
 {
-  CONST CHAR8  *Path = JsonGetString (JsonGetObjectField (Args, "path"));
-  CONST CHAR8  *RunArgs = JsonGetString (JsonGetObjectField (Args, "args"));
+  CONST CHAR8  *Path       = JsonGetString (JsonGetObjectField (Args, "path"));
+  CONST CHAR8  *RunArgs    = JsonGetString (JsonGetObjectField (Args, "args"));
+  UINT64       TmpTo       = 0;
+  UINT32       TimeoutSec  = 30U;
 
   if ((Path == NULL) || (*Path == '\0')) {
     return AgentStrBufAppend (ResultJson, "{\"status\":\"error\",\"error\":\"Missing required 'path' argument\"}");
   }
 
-  return RunEfiImageCaptured (Path, NULL, 0, RunArgs, ResultJson);
+  if (AgentToolGetUint64 (Args, "timeout_sec", &TmpTo)) {
+    TimeoutSec = (TmpTo < 1ULL) ? 1U : ((TmpTo > 300ULL) ? 300U : (UINT32)TmpTo);
+  }
+
+  return RunEfiImageCaptured (Path, NULL, 0, RunArgs, TimeoutSec, ResultJson);
 }

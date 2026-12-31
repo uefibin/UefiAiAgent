@@ -105,7 +105,8 @@ typedef enum {
   HIT_MODAL_BODY,
   HIT_MODAL_CLOSE,
   HIT_WELCOME_PROMPT,
-  HIT_CTX_ITEM
+  HIT_CTX_ITEM,
+  HIT_QUEUED_CANCEL
 } UI_HIT_ACTION;
 
 typedef enum {
@@ -234,6 +235,7 @@ typedef struct {
   UI_MESSAGE                      Messages[UI_MAX_MESSAGES];
   UINTN                           MessageCount;
   INTN                            ScrollLinesFromBottom;
+  INT32                           ExpandAnchorMsgIdx;
   CHAR8                           *History[UI_HISTORY_SIZE];
   UINTN                           HistoryCount;
   CHAR8                           CurrentInput[UI_INPUT_MAX];
@@ -241,6 +243,9 @@ typedef struct {
   UINTN                           CurrentCursorPos;
   UINTN                           InputViewOffset;
   INT32                           InputTextX;
+  CHAR8                           QueuedPrompt[UI_INPUT_MAX];
+  BOOLEAN                         HasQueuedPrompt;
+  BOOLEAN                         QuitAfterBusy;
 
   // Native UEFI pointer state (USB Tablet + ConSplitter pointers + I2C Precision Touchpad)
   UI_USB_TABLET                   UsbTablet;
@@ -455,6 +460,82 @@ DrawChevron (
       UiFillRect (Canvas, Cx + 3 - I, Cy + 1 - I, 1, 2, Color);
     }
   }
+}
+
+STATIC
+VOID
+DrawPromptIcon (
+  IN OUT UI_CANVAS                      *Canvas,
+  IN     INT32                          X,
+  IN     INT32                          Cy,
+  IN     EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color
+  )
+{
+  DrawChevron (Canvas, X + 4, Cy - 1, CHEVRON_RIGHT, Color);
+  UiFillRect (Canvas, X + 9, Cy + 3, 6, 2, Color);
+}
+
+STATIC
+VOID
+DrawThinkIcon (
+  IN OUT UI_CANVAS                      *Canvas,
+  IN     INT32                          X,
+  IN     INT32                          Cy,
+  IN     EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color
+  )
+{
+  // Crisp 4-point AI sparkle (11x11) + small top-right accent (3x3)
+  INT32  Cx = X + 6;
+  INT32  Sy = Cy;
+
+  // Center core
+  UiFillRect (Canvas, Cx - 1, Sy - 1, 3, 3, Color);
+  // Vertical rays
+  UiFillRect (Canvas, Cx, Sy - 5, 1, 4, Color);
+  UiFillRect (Canvas, Cx, Sy + 2, 1, 4, Color);
+  // Horizontal rays
+  UiFillRect (Canvas, Cx - 5, Sy, 4, 1, Color);
+  UiFillRect (Canvas, Cx + 2, Sy, 4, 1, Color);
+  // Soft inner diagonals for diamond flare
+  UiFillRect (Canvas, Cx - 2, Sy - 2, 1, 1, Color);
+  UiFillRect (Canvas, Cx + 2, Sy - 2, 1, 1, Color);
+  UiFillRect (Canvas, Cx - 2, Sy + 2, 1, 1, Color);
+  UiFillRect (Canvas, Cx + 2, Sy + 2, 1, 1, Color);
+  // Secondary tiny sparkle at top-right
+  UiFillRect (Canvas, X + 13, Cy - 5, 1, 3, Color);
+  UiFillRect (Canvas, X + 12, Cy - 4, 3, 1, Color);
+}
+
+STATIC
+VOID
+DrawChevronButton (
+  IN OUT UI_CANVAS       *Canvas,
+  IN     INT32           X,
+  IN     INT32           Y,
+  IN     INT32           W,
+  IN     INT32           H,
+  IN     UI_CHEVRON_DIR  Dir,
+  IN     BOOLEAN         Enabled,
+  IN     BOOLEAN         Hovered,
+  IN     BOOLEAN         GhostStyle,
+  IN     CONST UI_THEME  *Theme
+  )
+{
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Fg;
+
+  if (GhostStyle) {
+    if (Enabled && Hovered) {
+      UiFillRoundedRectAA (Canvas, X, Y, W, H, 6, Theme->BgHover);
+    }
+
+    Fg = Enabled ? (Hovered ? Theme->TextPrimary : Theme->TextSecondary) : Theme->BorderStrong;
+  } else {
+    UiFillRoundedRectAA (Canvas, X, Y, W, H, 6, (Enabled && Hovered) ? Theme->BgHover : Theme->BgPill);
+    UiDrawRoundedBorderAA (Canvas, X, Y, W, H, 6, Theme->Border);
+    Fg = Enabled ? (Hovered ? Theme->TextPrimary : Theme->TextSecondary) : Theme->BorderStrong;
+  }
+
+  DrawChevron (Canvas, X + (W / 2), Y + (H / 2), Dir, Fg);
 }
 
 STATIC
@@ -3099,7 +3180,7 @@ RenderSidebar (
   UiFillRoundedRectAA (Canvas, 14, 13, 16, 16, 4, Theme->TextPrimary);
   UiFillCircleAA (Canvas, 22, 21, 3, Theme->BgSidebar);
   UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, 37, 13, "UEFI Agent", InnerW - 44, Theme->TextPrimary);
-  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 42, 14, "v2.2", 34, Theme->TextMuted);
+  UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, SideW - 42, 14, "v2.3", 34, Theme->TextMuted);
 
   // "+ New chat" CTA
   Y = 44;
@@ -3192,9 +3273,31 @@ RenderSidebar (
       INT32  PrevX = NextX - 26;
       AsciiSPrint (PgBuf, sizeof (PgBuf), "%u/%u", (UINT32)(mUi.ToolGridPage + 1U), (UINT32)PageCnt);
       UiDrawText (Canvas, &mUi.FontPack, UI_FONT_MONO, 22, Y + 3, PgBuf, 48, Theme->TextMuted);
-      DrawGhostButton (Canvas, PrevX, Y, 22, 20, "<", FALSE, IsHoveredRect (PrevX, Y, 22, 20, HIT_TOOL_PREV_PAGE, NULL), Theme);
+      DrawChevronButton (
+        Canvas,
+        PrevX,
+        Y,
+        22,
+        20,
+        CHEVRON_LEFT,
+        (mUi.ToolGridPage > 0),
+        IsHoveredRect (PrevX, Y, 22, 20, HIT_TOOL_PREV_PAGE, NULL),
+        TRUE,
+        Theme
+        );
       RegisterHitRect (PrevX, Y, 22, 20, HIT_TOOL_PREV_PAGE, NULL);
-      DrawGhostButton (Canvas, NextX, Y, 22, 20, ">", FALSE, IsHoveredRect (NextX, Y, 22, 20, HIT_TOOL_NEXT_PAGE, NULL), Theme);
+      DrawChevronButton (
+        Canvas,
+        NextX,
+        Y,
+        22,
+        20,
+        CHEVRON_RIGHT,
+        (mUi.ToolGridPage + 1 < PageCnt),
+        IsHoveredRect (NextX, Y, 22, 20, HIT_TOOL_NEXT_PAGE, NULL),
+        TRUE,
+        Theme
+        );
       RegisterHitRect (NextX, Y, 22, 20, HIT_TOOL_NEXT_PAGE, NULL);
       Y += 24;
     }
@@ -3477,6 +3580,106 @@ RenderWelcomeEmptyState (
       UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Cx + 14, CardsY + 40, Descs[Idx], CardW - 28, Theme->TextMuted);
       RegisterHitRect (Cx, CardsY, CardW, CardH, HIT_WELCOME_PROMPT, Prompts[Idx]);
     }
+  }
+}
+
+STATIC
+VOID
+DrawCollapseToggleRow (
+  IN OUT UI_CANVAS         *Canvas,
+  IN     CONST UI_THEME    *Theme,
+  IN     CONST RENDER_ROW  *R,
+  IN     INT32             ColX,
+  IN     INT32             ColW,
+  IN     INT32             RowY,
+  IN     BOOLEAN           IsSticky
+  )
+{
+  CHAR8                          LabelBuf[96];
+  CONST CHAR8                    *TitleDisp = (R->HeaderTitle != NULL) ? R->HeaderTitle : "";
+  CONST CHAR8                    *CpLbl     = AgentStr (STRING_TOKEN (STR_BTN_COPY));
+  INT32                          CpTxtW     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CpLbl, AsciiStrLen (CpLbl));
+  INT32                          CopyBtnW   = R->IsCollapsed ? 0 : (CpTxtW + 14);
+  INT32                          TogHitW    = ColW - CopyBtnW;
+  BOOLEAN                        Hover      = IsHoveredRect (ColX, RowY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL);
+  INT32                          TextX      = ColX + 28;
+  INT32                          LblW;
+  INT32                          EndX;
+  INT32                          ChevW      = 18;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  LabelCol   = R->SearchMatch ? Theme->AccentAmber : (Hover ? Theme->TextSecondary : Theme->TextMuted);
+
+  if (IsSticky) {
+    UiFillRect (Canvas, ColX - 4, RowY, ColW + 8, UI_ROW_H, Theme->BgMain);
+    UiFillRect (Canvas, ColX, RowY + UI_ROW_H - 1, ColW, 1, Theme->Border);
+  }
+
+  if (Hover) {
+    UiFillRoundedRectAA (Canvas, ColX, RowY + 2, TogHitW, UI_ROW_H - 4, 6, Theme->BgHover);
+  }
+
+  if (R->Role == MSG_REASONING) {
+    DrawThinkIcon (Canvas, ColX + 6, RowY + (UI_ROW_H / 2), LabelCol);
+  } else {
+    DrawPromptIcon (Canvas, ColX + 6, RowY + (UI_ROW_H / 2), LabelCol);
+  }
+
+  if (R->Role == MSG_REASONING) {
+    AsciiSPrint (LabelBuf, sizeof (LabelBuf), "%a", AgentStr (STRING_TOKEN (STR_CARD_THINKING)));
+  } else if (R->Role == MSG_TOOL_CALL) {
+    if (AgentAsciiStrniCmp (TitleDisp, "CALL ", 5) == 0) {
+      TitleDisp += 5;
+    }
+
+    AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_CALL_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
+  } else {
+    if (AgentAsciiStrniCmp (TitleDisp, "RESULT ", 7) == 0) {
+      TitleDisp += 7;
+    }
+
+    AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_RESULT_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
+  }
+
+  LblW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, LabelBuf, AsciiStrLen (LabelBuf));
+  UiDrawText (
+    Canvas,
+    &mUi.FontPack,
+    UI_FONT_REGULAR,
+    TextX,
+    RowY + UI_ROW_TEXT_Y,
+    LabelBuf,
+    TogHitW - ChevW - 36,
+    LabelCol
+    );
+  EndX = TextX + LblW;
+
+  if (R->IsCollapsed && (R->LineStart != NULL) && (R->LineLen > 0) && (ColX + TogHitW - EndX - ChevW > 60)) {
+    INT32  PrevMax = ColX + TogHitW - EndX - ChevW - 22;
+    INT32  DrawnEnd;
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX, RowY + UI_ROW_TEXT_Y, "  \xC2\xB7  ", 24, Theme->TextMuted);
+    DrawnEnd = UiDrawTextRange (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX + 20, RowY + UI_ROW_TEXT_Y, R->LineStart, R->LineLen, PrevMax, Theme->TextMuted);
+    EndX     = DrawnEnd;
+  }
+
+  if (EndX + ChevW < ColX + TogHitW) {
+    DrawChevron (
+      Canvas,
+      EndX + 10,
+      RowY + (UI_ROW_H / 2),
+      R->IsCollapsed ? CHEVRON_DOWN : CHEVRON_UP,
+      Hover ? Theme->TextSecondary : Theme->TextMuted
+      );
+  }
+
+  RegisterHitRectParam (ColX, RowY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL, (INT32)R->MsgIdx);
+  if (!R->IsCollapsed) {
+    INT32    Cx      = ColX + ColW - CopyBtnW;
+    BOOLEAN  CpHover = IsHoveredRect (Cx, RowY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
+    if (CpHover) {
+      UiFillRoundedRectAA (Canvas, Cx, RowY + 2, CopyBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
+    }
+
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Cx + 7, RowY + UI_ROW_TEXT_Y, CpLbl, CpTxtW + 2, CpHover ? Theme->TextPrimary : Theme->TextMuted);
+    RegisterHitRectParam (Cx, RowY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
   }
 }
 
@@ -4113,7 +4316,67 @@ RenderChatArea (
     }
   }
 
+  // Anchor newly expanded card's collapse header inside the viewport (at top if long).
+  if (mUi.ExpandAnchorMsgIdx >= 0) {
+    INTN  TogIdx = -1;
+    INTN  ScanI;
+    for (ScanI = 0; ScanI < (INTN)TotalRows; ScanI++) {
+      if ((Rows[ScanI].Kind == ROW_COLLAPSE_TOGGLE) &&
+          (Rows[ScanI].MsgIdx == (UINT16)mUi.ExpandAnchorMsgIdx))
+      {
+        TogIdx = ScanI;
+        break;
+      }
+    }
+
+    if ((TogIdx >= 0) && ((TogIdx < StartRow) || (TogIdx >= EndRow)) && ((INTN)TotalRows > VisibleRows)) {
+      INTN  MaxScroll = (INTN)TotalRows - VisibleRows;
+      INTN  WantScroll = (INTN)TotalRows - (TogIdx + VisibleRows);
+      if (WantScroll < 0) {
+        WantScroll = 0;
+      } else if (WantScroll > MaxScroll) {
+        WantScroll = MaxScroll;
+      }
+
+      mUi.ScrollLinesFromBottom = WantScroll;
+      EndRow                    = (INTN)TotalRows - mUi.ScrollLinesFromBottom;
+      StartRow                  = EndRow - VisibleRows;
+      if (StartRow < 0) {
+        StartRow = 0;
+      }
+    }
+
+    mUi.ExpandAnchorMsgIdx = -1;
+  }
+
   CurY = AreaY + 10;
+
+  // Keep collapse toggle header pinned at top when viewing the body of a long expanded card.
+  if ((StartRow > 0) && (StartRow < EndRow)) {
+    RENDER_ROW  *TopR = &Rows[StartRow];
+    BOOLEAN     InExpandedBody = ((TopR->Role == MSG_REASONING) || (TopR->Role == MSG_TOOL_CALL) || (TopR->Role == MSG_TOOL_RESULT)) &&
+                                 (TopR->Kind != ROW_COLLAPSE_TOGGLE);
+    if (InExpandedBody) {
+      INTN  StickyIdx = -1;
+      INTN  BackI;
+      for (BackI = StartRow - 1; BackI >= 0; BackI--) {
+        if (Rows[BackI].MsgIdx != TopR->MsgIdx) {
+          break;
+        }
+
+        if (Rows[BackI].Kind == ROW_COLLAPSE_TOGGLE) {
+          StickyIdx = BackI;
+          break;
+        }
+      }
+
+      if (StickyIdx >= 0) {
+        DrawCollapseToggleRow (Canvas, Theme, &Rows[StickyIdx], ColX, ColW, AreaY + 6, TRUE);
+        CurY     = AreaY + 6 + UI_ROW_H + 2;
+        StartRow = StartRow + 1;
+      }
+    }
+  }
   for (RIdx = StartRow; RIdx < EndRow; RIdx++) {
     RENDER_ROW                     *R = &Rows[RIdx];
     BOOLEAN                        IsToggleBody = ((R->Role == MSG_REASONING) || (R->Role == MSG_TOOL_CALL) || (R->Role == MSG_TOOL_RESULT)) &&
@@ -4180,80 +4443,7 @@ RenderChatArea (
     }
 
     if (R->Kind == ROW_COLLAPSE_TOGGLE) {
-      CHAR8        LabelBuf[96];
-      CONST CHAR8  *TitleDisp = (R->HeaderTitle != NULL) ? R->HeaderTitle : "";
-      CONST CHAR8  *CpLbl     = AgentStr (STRING_TOKEN (STR_BTN_COPY));
-      INT32        CpTxtW     = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, CpLbl, AsciiStrLen (CpLbl));
-      INT32        CopyBtnW   = R->IsCollapsed ? 0 : (CpTxtW + 14);
-      INT32        TogHitW    = ColW - CopyBtnW;
-      BOOLEAN      Hover      = IsHoveredRect (ColX, CurY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL);
-      INT32        LblW;
-      INT32        EndX;
-      INT32        ChevW      = 18;
-
-      if (Hover) {
-        UiFillRoundedRectAA (Canvas, ColX, CurY + 2, TogHitW, UI_ROW_H - 4, 6, Theme->BgHover);
-      }
-
-      if (R->Role == MSG_REASONING) {
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), "%a", AgentStr (STRING_TOKEN (STR_CARD_THINKING)));
-      } else if (R->Role == MSG_TOOL_CALL) {
-        if (AgentAsciiStrniCmp (TitleDisp, "CALL ", 5) == 0) {
-          TitleDisp += 5;
-        }
-
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_CALL_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
-      } else {
-        if (AgentAsciiStrniCmp (TitleDisp, "RESULT ", 7) == 0) {
-          TitleDisp += 7;
-        }
-
-        AsciiSPrint (LabelBuf, sizeof (LabelBuf), AgentStr (STRING_TOKEN (STR_CARD_RESULT_FMT)), (TitleDisp[0] != '\0') ? TitleDisp : "tool");
-      }
-
-      LblW = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, LabelBuf, AsciiStrLen (LabelBuf));
-      UiDrawText (
-        Canvas,
-        &mUi.FontPack,
-        UI_FONT_REGULAR,
-        ColX + 6,
-        CurY + UI_ROW_TEXT_Y,
-        LabelBuf,
-        TogHitW - ChevW - 14,
-        R->SearchMatch ? Theme->AccentAmber : (Hover ? Theme->TextSecondary : Theme->TextMuted)
-        );
-      EndX = ColX + 6 + LblW;
-
-      if (R->IsCollapsed && (R->LineStart != NULL) && (R->LineLen > 0) && (ColX + TogHitW - EndX - ChevW > 60)) {
-        INT32  PrevMax = ColX + TogHitW - EndX - ChevW - 22;
-        INT32  DrawnEnd;
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX, CurY + UI_ROW_TEXT_Y, "  \xC2\xB7  ", 24, Theme->TextMuted);
-        DrawnEnd = UiDrawTextRange (Canvas, &mUi.FontPack, UI_FONT_REGULAR, EndX + 20, CurY + UI_ROW_TEXT_Y, R->LineStart, R->LineLen, PrevMax, Theme->TextMuted);
-        EndX     = DrawnEnd;
-      }
-
-      if (EndX + ChevW < ColX + TogHitW) {
-        DrawChevron (
-          Canvas,
-          EndX + 10,
-          CurY + (UI_ROW_H / 2),
-          R->IsCollapsed ? CHEVRON_DOWN : CHEVRON_UP,
-          Hover ? Theme->TextSecondary : Theme->TextMuted
-          );
-      }
-
-      RegisterHitRectParam (ColX, CurY + 2, TogHitW, UI_ROW_H - 4, HIT_CARD_TOGGLE, NULL, (INT32)R->MsgIdx);
-      if (!R->IsCollapsed) {
-        INT32    Cx      = ColX + ColW - CopyBtnW;
-        BOOLEAN  CpHover = IsHoveredRect (Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL);
-        if (CpHover) {
-          UiFillRoundedRectAA (Canvas, Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, 4, Theme->BgHover);
-        }
-
-        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Cx + 7, CurY + UI_ROW_TEXT_Y, CpLbl, CpTxtW + 2, CpHover ? Theme->TextPrimary : Theme->TextMuted);
-        RegisterHitRectParam (Cx, CurY + 2, CopyBtnW, UI_ROW_H - 4, HIT_CARD_COPY, NULL, (INT32)R->MsgIdx);
-      }
-
+      DrawCollapseToggleRow (Canvas, Theme, R, ColX, ColW, CurY, FALSE);
       CurY += UI_ROW_H;
       continue;
     }
@@ -4639,7 +4829,7 @@ RenderComposer (
                              );
   }
 
-  if ((!mUi.IsBusy) && (!mUi.KbFocus.Active) && (TextEndX <= CardX + CardW - 18)) {
+  if ((!mUi.KbFocus.Active) && (TextEndX <= CardX + CardW - 18)) {
     UiFillRect (Canvas, TextEndX + 1, CardY + 11, 2, 18, Theme->Primary);
   }
 
@@ -4676,6 +4866,40 @@ RenderComposer (
       UiFillRoundedRectAA (Canvas, RoX, CtrlY, RoW, 26, 13, RoHover ? Theme->BgHover : Theme->BgPill);
       UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, RoX + 10, CtrlY + 5, RoLbl, RoTxtW + 2, Theme->TextSecondary);
       RegisterHitRect (RoX, CtrlY, RoW, 26, HIT_RO_TOGGLE, NULL);
+      PolX = RoX;
+      PolW = RoW;
+    }
+
+    if (mUi.HasQueuedPrompt && (mUi.QueuedPrompt[0] != '\0')) {
+      CHAR8    Preview[32];
+      CHAR8    QBuf[96];
+      UINTN    PreLen;
+      INT32    Qx = PolX + PolW + 8;
+      INT32    MaxQw = (CardX + CardW - 220) - Qx;
+      INT32    Qw;
+      BOOLEAN  QHover;
+
+      PreLen = AgentUtf8SafeTruncLen (mUi.QueuedPrompt, 18U);
+      CopyMem (Preview, mUi.QueuedPrompt, PreLen);
+      Preview[PreLen] = '\0';
+      if (AsciiStrLen (mUi.QueuedPrompt) > PreLen) {
+        AsciiSPrint (QBuf, sizeof (QBuf), AgentStr (STRING_TOKEN (STR_QUEUED_PREFIX_FMT)), Preview);
+      } else {
+        AsciiSPrint (QBuf, sizeof (QBuf), AgentStr (STRING_TOKEN (STR_QUEUED_PREFIX_FMT)), Preview);
+      }
+
+      if (MaxQw >= 70) {
+        Qw = UiMeasureTextRangePx (&mUi.FontPack, UI_FONT_REGULAR, QBuf, AsciiStrLen (QBuf)) + 16;
+        if (Qw > MaxQw) {
+          Qw = MaxQw;
+        }
+
+        QHover = IsHoveredRect (Qx, CtrlY, Qw, 26, HIT_QUEUED_CANCEL, NULL);
+        UiFillRoundedRectAA (Canvas, Qx, CtrlY, Qw, 26, 13, QHover ? Theme->BgHover : Theme->BgPill);
+        UiDrawRoundedBorderAA (Canvas, Qx, CtrlY, Qw, 26, 13, Theme->AccentAmber);
+        UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, Qx + 8, CtrlY + 5, QBuf, Qw - 14, Theme->AccentAmber);
+        RegisterHitRect (Qx, CtrlY, Qw, 26, HIT_QUEUED_CANCEL, NULL);
+      }
     }
   }
 
@@ -4880,34 +5104,32 @@ RenderImePopup (
     }
   }
 
-  UiDrawButton (
+  DrawChevronButton (
     Canvas,
-    &mUi.FontPack,
     PrevX,
     Row1Y,
     26,
     22,
-    "<",
+    CHEVRON_LEFT,
+    HasPrev,
+    IsHoveredRect (PrevX, Row1Y, 26, 22, HIT_IME_PREV_PAGE, NULL),
     FALSE,
-    FALSE,
-    HasPrev && IsHoveredRect (PrevX, Row1Y, 26, 22, HIT_IME_PREV_PAGE, NULL),
     Theme
     );
   if (HasPrev) {
     RegisterHitRect (PrevX, Row1Y, 26, 22, HIT_IME_PREV_PAGE, NULL);
   }
 
-  UiDrawButton (
+  DrawChevronButton (
     Canvas,
-    &mUi.FontPack,
     NextX,
     Row1Y,
     26,
     22,
-    ">",
+    CHEVRON_RIGHT,
+    HasNext,
+    IsHoveredRect (NextX, Row1Y, 26, 22, HIT_IME_NEXT_PAGE, NULL),
     FALSE,
-    FALSE,
-    HasNext && IsHoveredRect (NextX, Row1Y, 26, 22, HIT_IME_NEXT_PAGE, NULL),
     Theme
     );
   if (HasNext) {
@@ -5053,34 +5275,32 @@ RenderSlashPopup (
     INT32    NextX   = PopX + PopW - 34;
     INT32    PrevX   = NextX - 28;
 
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       PrevX,
       PopY + 3,
       24,
       20,
-      "<",
+      CHEVRON_LEFT,
+      HasPrev,
+      IsHoveredRect (PrevX, PopY + 3, 24, 20, HIT_SLASH_PREV, NULL),
       FALSE,
-      FALSE,
-      HasPrev && IsHoveredRect (PrevX, PopY + 3, 24, 20, HIT_SLASH_PREV, NULL),
       Theme
       );
     if (HasPrev) {
       RegisterHitRect (PrevX, PopY + 3, 24, 20, HIT_SLASH_PREV, NULL);
     }
 
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       NextX,
       PopY + 3,
       24,
       20,
-      ">",
+      CHEVRON_RIGHT,
+      HasNext,
+      IsHoveredRect (NextX, PopY + 3, 24, 20, HIT_SLASH_NEXT, NULL),
       FALSE,
-      FALSE,
-      HasNext && IsHoveredRect (NextX, PopY + 3, 24, 20, HIT_SLASH_NEXT, NULL),
       Theme
       );
     if (HasNext) {
@@ -6094,7 +6314,8 @@ AgentUiInit (
   }
 
   mUi.DarkMode   = FALSE; // Light theme by default
-  mUi.HoveredIdx = -1;
+  mUi.HoveredIdx         = -1;
+  mUi.ExpandAnchorMsgIdx = -1;
   AsciiSPrint (mUi.StatusText, sizeof (mUi.StatusText), "READY");
   mUi.Initialized = TRUE;
 
@@ -6497,34 +6718,32 @@ RenderModelPopup (
 
     NextX = PopX + PopW - 34;
     PrevX = NextX - 30;
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       PrevX,
       PopY + 6,
       26,
       22,
-      "<",
+      CHEVRON_LEFT,
+      (mUi.ModelPopupPage > 0),
+      IsHoveredRect (PrevX, PopY + 6, 26, 22, HIT_MODEL_PREV, NULL),
       FALSE,
-      FALSE,
-      (mUi.ModelPopupPage > 0) && IsHoveredRect (PrevX, PopY + 6, 26, 22, HIT_MODEL_PREV, NULL),
       Theme
       );
     if (mUi.ModelPopupPage > 0) {
       RegisterHitRect (PrevX, PopY + 6, 26, 22, HIT_MODEL_PREV, NULL);
     }
 
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       NextX,
       PopY + 6,
       26,
       22,
-      ">",
+      CHEVRON_RIGHT,
+      (mUi.ModelPopupPage + 1 < PageCnt),
+      IsHoveredRect (NextX, PopY + 6, 26, 22, HIT_MODEL_NEXT, NULL),
       FALSE,
-      FALSE,
-      (mUi.ModelPopupPage + 1 < PageCnt) && IsHoveredRect (NextX, PopY + 6, 26, 22, HIT_MODEL_NEXT, NULL),
       Theme
       );
     if (mUi.ModelPopupPage + 1 < PageCnt) {
@@ -6889,34 +7108,32 @@ RenderDisplayPopup (
 
     NextX = PopX + PopW - 32;
     PrevX = NextX - 28;
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       PrevX,
       PopY + 6,
       24,
       22,
-      "<",
+      CHEVRON_LEFT,
+      (mUi.DisplayPopupPage > 0),
+      IsHoveredRect (PrevX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_PREV, NULL),
       FALSE,
-      FALSE,
-      (mUi.DisplayPopupPage > 0) && IsHoveredRect (PrevX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_PREV, NULL),
       Theme
       );
     if (mUi.DisplayPopupPage > 0) {
       RegisterHitRect (PrevX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_PREV, NULL);
     }
 
-    UiDrawButton (
+    DrawChevronButton (
       Canvas,
-      &mUi.FontPack,
       NextX,
       PopY + 6,
       24,
       22,
-      ">",
+      CHEVRON_RIGHT,
+      (mUi.DisplayPopupPage + 1U < PageCnt),
+      IsHoveredRect (NextX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_NEXT, NULL),
       FALSE,
-      FALSE,
-      (mUi.DisplayPopupPage + 1U < PageCnt) && IsHoveredRect (NextX, PopY + 6, 24, 22, HIT_DISPLAY_MODE_NEXT, NULL),
       Theme
       );
     if (mUi.DisplayPopupPage + 1U < PageCnt) {
@@ -7267,6 +7484,7 @@ AgentUiClearMessages (
 
   mUi.MessageCount          = 0;
   mUi.ScrollLinesFromBottom = 0;
+  mUi.ExpandAnchorMsgIdx    = -1;
   AgentUiRender ();
 }
 
@@ -7773,7 +7991,7 @@ RenderInfoModal (
 
     UiFillRoundedRectAA (Canvas, DlgX + 20, Y + 2, 26, 26, 7, Theme->TextPrimary);
     UiFillCircleAA (Canvas, DlgX + 33, Y + 15, 5, Theme->BgMain);
-    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.2", DlgW - 76, Theme->TextPrimary);
+    UiDrawText (Canvas, &mUi.FontPack, UI_FONT_BOLD, DlgX + 56, Y + 7, "UEFI Native AI Agent  v2.3", DlgW - 76, Theme->TextPrimary);
     Y += 38;
     UiDrawText (Canvas, &mUi.FontPack, UI_FONT_REGULAR, DlgX + 20, Y, AgentStr (STRING_TOKEN (STR_ABOUT_DESC1)), DlgW - 40, Theme->TextSecondary);
     Y += 20;
@@ -7999,6 +8217,7 @@ HandleCommonUiHit (
     case HIT_CARD_TOGGLE:
       if ((Hr->Param >= 0) && ((UINTN)Hr->Param < mUi.MessageCount)) {
         mUi.Messages[Hr->Param].Collapsed = !mUi.Messages[Hr->Param].Collapsed;
+        mUi.ExpandAnchorMsgIdx            = mUi.Messages[Hr->Param].Collapsed ? -1 : Hr->Param;
         return TRUE;
       }
 
@@ -8366,6 +8585,16 @@ DispatchUiHitAction (
         );
       AgentUiRender ();
     }
+  } else if (Hr->Action == HIT_QUEUED_CANCEL) {
+    if (mUi.HasQueuedPrompt) {
+      if (mUi.CurrentInputLen == 0) {
+        InputSetText (mUi.QueuedPrompt);
+      }
+
+      mUi.HasQueuedPrompt = FALSE;
+      mUi.QueuedPrompt[0] = '\0';
+      AgentUiRender ();
+    }
   } else if (Hr->Action == HIT_INPUT_BOX) {
     INT32  RelX = mUi.MouseX - mUi.InputTextX;
     UINTN  Pos  = (mUi.InputViewOffset <= mUi.CurrentInputLen) ? mUi.InputViewOffset : 0;
@@ -8481,8 +8710,26 @@ AgentUiReadLine (
 
   AgentUiSetBusyPump (FALSE);
   *QuitRequested = FALSE;
-  InputReset ();
-  UiImeResetPreedit (&mUi.Ime);
+
+  if (mUi.QuitAfterBusy) {
+    mUi.QuitAfterBusy = FALSE;
+    *QuitRequested    = TRUE;
+    return EFI_SUCCESS;
+  }
+
+  if (mUi.HasQueuedPrompt && (mUi.QueuedPrompt[0] != '\0')) {
+    CopyUtf8Safe (OutBuffer, BufferSize, mUi.QueuedPrompt);
+    mUi.HasQueuedPrompt = FALSE;
+    mUi.QueuedPrompt[0] = '\0';
+    PushCommandHistory (OutBuffer);
+    if (mUi.UseGop) {
+      AgentUiRender ();
+    }
+
+    return EFI_SUCCESS;
+  }
+
+  // Preserve any text the user started pre-typing while the agent was busy.
   HistBrowseIdx       = (INTN)mUi.HistoryCount;
   KeyWaitEvent        = (mUi.ConInEx != NULL) ? mUi.ConInEx->WaitForKeyEx : gST->ConIn->WaitForKey;
 
@@ -9803,11 +10050,14 @@ DrawSessionPickerDialog (
       AsciiSPrint (Tag, sizeof (Tag), "%a", AgentStr (STRING_TOKEN (STR_RESUME_TAG_ACTIVE)));
     }
 
+    if (IsSelected) {
+      DrawChevron (&Canvas, CardX + 12, CardY + 18, CHEVRON_RIGHT, Theme->Primary);
+    }
+
     AsciiSPrint (
       Line,
       sizeof (Line),
-      "%a[#%u]%a %a",
-      IsSelected ? "> " : "  ",
+      "[#%u]%a %a",
       (UINT32)(Info->Slot + 1U),
       Tag,
       (Info->Title[0] != '\0') ? Info->Title : "(session)"
@@ -9816,10 +10066,10 @@ DrawSessionPickerDialog (
       &Canvas,
       &mUi.FontPack,
       UI_FONT_BOLD,
-      CardX + 12,
+      CardX + 22,
       CardY + 10,
       Line,
-      CardW - 24,
+      CardW - 34,
       Theme->TextPrimary
       );
 
@@ -10327,25 +10577,395 @@ PumpMouseEvents (
   }
 
   PollPointers (AllowI2cPad, &Moved, &Clicked, &RClick, &Wheel);
-  (VOID)RClick;
+
+  if (AllowI2cPad && RClick) {
+    mUi.KbFocus.Active = FALSE;
+    if (mUi.CtxMenuOpen) {
+      mUi.CtxMenuOpen = FALSE;
+      AgentUiRender ();
+      return;
+    }
+
+    if (mUi.InfoModalKind != UI_INFO_MODAL_NONE) {
+      mUi.InfoModalKind = UI_INFO_MODAL_NONE;
+      AgentUiRender ();
+      return;
+    }
+
+    if (mUi.BrandMenuOpen || mUi.DisplayPopupOpen || mUi.ModelPopupOpen) {
+      mUi.BrandMenuOpen    = FALSE;
+      mUi.BrandMenuView    = BRAND_MENU_ROOT;
+      mUi.DisplayPopupOpen = FALSE;
+      mUi.ModelPopupOpen   = FALSE;
+      AgentUiRender ();
+      return;
+    }
+
+    mUi.CtxMenuOpen = TRUE;
+    mUi.CtxMenuX    = mUi.MouseX;
+    mUi.CtxMenuY    = mUi.MouseY;
+    mUi.CtxMenuSel  = 0;
+    if ((mUi.MouseX >= mUi.CompX) && (mUi.MouseX < mUi.CompX + mUi.CompW) &&
+        (mUi.MouseY >= mUi.CompY) && (mUi.MouseY < mUi.CompY + mUi.CompH))
+    {
+      mUi.CtxMenuTarget = CTX_TARGET_INPUT;
+      mUi.CtxMenuMsgIdx = -1;
+    } else {
+      mUi.CtxMenuTarget = CTX_TARGET_CHAT;
+      mUi.CtxMenuMsgIdx = FindMsgIdxAtY (mUi.MouseY);
+    }
+
+    AgentUiRender ();
+    return;
+  }
+
   if (Wheel != 0) {
-    mUi.ScrollLinesFromBottom += Wheel;
-    if (mUi.ScrollLinesFromBottom < 0) {
-      mUi.ScrollLinesFromBottom = 0;
+    if (AllowI2cPad && mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0) &&
+        (mUi.ImePopW > 0) &&
+        (mUi.MouseX >= mUi.ImePopX) && (mUi.MouseX < mUi.ImePopX + mUi.ImePopW) &&
+        (mUi.MouseY >= mUi.ImePopY) && (mUi.MouseY < mUi.ImePopY + mUi.ImePopH))
+    {
+      if (Wheel > 0) {
+        UiImePagePrev (&mUi.Ime);
+      } else {
+        UiImePageNext (&mUi.Ime);
+      }
+    } else if (AllowI2cPad && mUi.DisplayPopupOpen && (mUi.DisplayPopupView == DISPLAY_POPUP_MODES)) {
+      UI_DISP_MODE_ENTRY  Modes[48];
+      UINTN               Total   = CollectValidDisplayModes (Modes, 48);
+      UINTN               PageCnt = (Total + UI_DISP_MODE_PAGE_SIZE - 1U) / UI_DISP_MODE_PAGE_SIZE;
+      if ((Wheel > 0) && (mUi.DisplayPopupPage > 0)) {
+        mUi.DisplayPopupPage--;
+      } else if ((Wheel < 0) && (mUi.DisplayPopupPage + 1U < PageCnt)) {
+        mUi.DisplayPopupPage++;
+      }
+    } else if (AllowI2cPad && mUi.ModelPopupOpen) {
+      UINTN  PageCnt = (mUi.Config.ModelCount + UI_MODEL_PAGE_SIZE - 1) / UI_MODEL_PAGE_SIZE;
+      if ((Wheel > 0) && (mUi.ModelPopupPage > 0)) {
+        mUi.ModelPopupPage--;
+      } else if ((Wheel < 0) && (mUi.ModelPopupPage + 1 < PageCnt)) {
+        mUi.ModelPopupPage++;
+      }
+    } else {
+      mUi.ScrollLinesFromBottom += Wheel;
+      if (mUi.ScrollLinesFromBottom < 0) {
+        mUi.ScrollLinesFromBottom = 0;
+      }
     }
 
     AgentUiRender ();
   } else if (Clicked) {
     INTN  HitIdx = FindHitRectAt (mUi.MouseX, mUi.MouseY);
-    if ((HitIdx >= 0) && HandleCommonUiHit (&mUi.HitRects[HitIdx])) {
+    if (AllowI2cPad) {
+      if (HitIdx >= 0) {
+        CHAR8    QueuedCmd[UI_INPUT_MAX];
+        BOOLEAN  DummyQuit = FALSE;
+        QueuedCmd[0] = '\0';
+        if (DispatchUiHitAction (&mUi.HitRects[HitIdx], QueuedCmd, sizeof (QueuedCmd), &DummyQuit)) {
+          if (DummyQuit) {
+            mUi.CancelRequested = TRUE;
+            mUi.QuitAfterBusy   = TRUE;
+          } else if (QueuedCmd[0] != '\0') {
+            CopyUtf8Safe (mUi.QueuedPrompt, sizeof (mUi.QueuedPrompt), QueuedCmd);
+            mUi.HasQueuedPrompt = TRUE;
+            AgentUiRender ();
+          }
+        }
+      } else if (mUi.CtxMenuOpen || mUi.BrandMenuOpen || mUi.DisplayPopupOpen || mUi.ModelPopupOpen ||
+                 (mUi.InfoModalKind != UI_INFO_MODAL_NONE))
+      {
+        mUi.CtxMenuOpen      = FALSE;
+        mUi.BrandMenuOpen    = FALSE;
+        mUi.BrandMenuView    = BRAND_MENU_ROOT;
+        mUi.DisplayPopupOpen = FALSE;
+        mUi.ModelPopupOpen   = FALSE;
+        mUi.InfoModalKind    = UI_INFO_MODAL_NONE;
+        AgentUiRender ();
+      } else if (Moved) {
+        PresentFrame ();
+      }
+    } else if ((HitIdx >= 0) && HandleCommonUiHit (&mUi.HitRects[HitIdx])) {
       AgentUiRender ();
     } else if (Moved) {
       PresentFrame ();
     }
   } else if (Moved) {
+    INTN  PrevHover = mUi.HoveredIdx;
     mUi.HoveredIdx = FindHitRectAt (mUi.MouseX, mUi.MouseY);
-    PresentFrame ();
+    if (AllowI2cPad && (mUi.HoveredIdx != PrevHover)) {
+      AgentUiRender ();
+    } else {
+      PresentFrame ();
+    }
   }
+}
+
+STATIC
+BOOLEAN
+HandleComposerKeyWhileBusy (
+  IN CONST EFI_KEY_DATA   *KeyData,
+  IN CONST EFI_INPUT_KEY  *Key
+  )
+{
+  // Close open overlays before treating ESC as LLM cancel.
+  if (mUi.InfoModalKind != UI_INFO_MODAL_NONE) {
+    if ((Key->ScanCode == SCAN_ESC) || (Key->UnicodeChar == L'\r') || (Key->UnicodeChar == L'\n') || (Key->UnicodeChar == L' ')) {
+      mUi.InfoModalKind = UI_INFO_MODAL_NONE;
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  // F2 / Ctrl+Space / Shift+Space toggles English / Chinese Pinyin IME.
+  if ((Key->ScanCode == SCAN_F2) ||
+      ((Key->UnicodeChar == L' ') &&
+       ((KeyData->KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
+       ((KeyData->KeyState.KeyShiftState & (EFI_LEFT_CONTROL_PRESSED | EFI_RIGHT_CONTROL_PRESSED |
+                                            EFI_LEFT_SHIFT_PRESSED | EFI_RIGHT_SHIFT_PRESSED)) != 0)))
+  {
+    if (mUi.UseGop) {
+      if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+        UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+      }
+
+      UiImeToggle (&mUi.Ime);
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  // Ctrl+V paste.
+  if ((Key->UnicodeChar == 0x16) ||
+      (((Key->UnicodeChar == L'v') || (Key->UnicodeChar == L'V')) &&
+       ((KeyData->KeyState.KeyShiftState & EFI_SHIFT_STATE_VALID) != 0) &&
+       ((KeyData->KeyState.KeyShiftState & (EFI_LEFT_CONTROL_PRESSED | EFI_RIGHT_CONTROL_PRESSED)) != 0)))
+  {
+    if (mUi.Clipboard[0] != '\0') {
+      if (mUi.Ime.Enabled && (mUi.Ime.PreeditLen > 0)) {
+        UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+      }
+
+      InputInsertBytesAtCursor (mUi.Clipboard, AsciiStrLen (mUi.Clipboard));
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  // Active Chinese Pinyin IME preedit & candidate selection.
+  if (mUi.UseGop && mUi.Ime.Enabled && (mUi.CurrentInput[0] != '/')) {
+    if (((Key->UnicodeChar >= L'a') && (Key->UnicodeChar <= L'z')) ||
+        ((Key->UnicodeChar == L'\'') && (mUi.Ime.PreeditLen > 0)))
+    {
+      if (UiImePushChar (&mUi.Ime, (CHAR8)Key->UnicodeChar)) {
+        AgentUiRender ();
+        return FALSE;
+      }
+    }
+
+    if (mUi.Ime.PreeditLen > 0) {
+      if ((Key->UnicodeChar >= L'1') && (Key->UnicodeChar <= (CHAR16)(L'0' + UI_IME_PAGE_SIZE))) {
+        UINTN  Rel = (UINTN)(Key->UnicodeChar - L'1');
+        UINTN  Vis = (mUi.Ime.VisibleOnPage > 0) ? mUi.Ime.VisibleOnPage : UI_IME_PAGE_SIZE;
+        UINTN  Idx = mUi.Ime.PageStart + Rel;
+        if ((Rel < Vis) && (Idx < mUi.Ime.CandCount)) {
+          UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+          AgentUiRender ();
+        }
+
+        return FALSE;
+      }
+
+      if (Key->UnicodeChar == L' ') {
+        UINTN  Idx = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+        if (Idx < mUi.Ime.CandCount) {
+          UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+          AgentUiRender ();
+        }
+
+        return FALSE;
+      }
+
+      if ((Key->UnicodeChar == L'\r') || (Key->UnicodeChar == L'\n')) {
+        UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if ((Key->UnicodeChar == L'\b') || (Key->UnicodeChar == 0x7F)) {
+        UiImeBackspace (&mUi.Ime);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if (Key->ScanCode == SCAN_ESC) {
+        UiImeResetPreedit (&mUi.Ime);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if (Key->ScanCode == SCAN_LEFT) {
+        UiImeMoveSelection (&mUi.Ime, -1);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if (Key->ScanCode == SCAN_RIGHT) {
+        UiImeMoveSelection (&mUi.Ime, 1);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if ((Key->UnicodeChar == L'-') || (Key->UnicodeChar == L'[') || (Key->ScanCode == SCAN_UP) || (Key->ScanCode == SCAN_PAGE_UP)) {
+        UiImePagePrev (&mUi.Ime);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if ((Key->UnicodeChar == L'=') || (Key->UnicodeChar == L']') || (Key->ScanCode == SCAN_DOWN) || (Key->ScanCode == SCAN_PAGE_DOWN)) {
+        UiImePageNext (&mUi.Ime);
+        AgentUiRender ();
+        return FALSE;
+      }
+
+      if ((Key->UnicodeChar >= 0x21) && (Key->UnicodeChar <= 0x7E)) {
+        UINTN        Idx     = mUi.Ime.PageStart + mUi.Ime.SelectedInPage;
+        CHAR8        Ch      = (CHAR8)Key->UnicodeChar;
+        CONST CHAR8  *ZhPunct = NULL;
+        if (Idx < mUi.Ime.CandCount) {
+          UiImeCommitCandidate (&mUi.Ime, Idx, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        } else {
+          UiImeCommitRawPreedit (&mUi.Ime, mUi.CurrentInput, &mUi.CurrentInputLen, &mUi.CurrentCursorPos, sizeof (mUi.CurrentInput));
+        }
+
+        if (!UiImeShouldUseAsciiPunct (mUi.CurrentInput, mUi.CurrentCursorPos, Ch)) {
+          ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, Ch);
+        }
+
+        if (ZhPunct != NULL) {
+          InputInsertBytesAtCursor (ZhPunct, AsciiStrLen (ZhPunct));
+        } else {
+          InputInsertBytesAtCursor (&Ch, 1);
+        }
+
+        AgentUiRender ();
+        return FALSE;
+      }
+    } else if ((Key->UnicodeChar >= 0x20) && (Key->UnicodeChar <= 0x7E) && (Key->UnicodeChar != L'/')) {
+      CHAR8        Ch = (CHAR8)Key->UnicodeChar;
+      CONST CHAR8  *ZhPunct = NULL;
+      if (!UiImeShouldUseAsciiPunct (mUi.CurrentInput, mUi.CurrentCursorPos, Ch)) {
+        ZhPunct = UiImeMapChinesePunctEx (&mUi.Ime, Ch);
+      }
+
+      if (ZhPunct != NULL) {
+        if (InputInsertBytesAtCursor (ZhPunct, AsciiStrLen (ZhPunct))) {
+          AgentUiRender ();
+        }
+
+        return FALSE;
+      }
+    }
+  }
+
+  if (Key->ScanCode == SCAN_ESC) {
+    if (mUi.CtxMenuOpen || mUi.BrandMenuOpen || mUi.DisplayPopupOpen || mUi.ModelPopupOpen) {
+      mUi.CtxMenuOpen      = FALSE;
+      mUi.BrandMenuOpen    = FALSE;
+      mUi.BrandMenuView    = BRAND_MENU_ROOT;
+      mUi.DisplayPopupOpen = FALSE;
+      mUi.ModelPopupOpen   = FALSE;
+      AgentUiRender ();
+      return FALSE;
+    }
+
+    mUi.CancelRequested = TRUE;
+    return TRUE;
+  }
+
+  if (mUi.UseGop && (Key->ScanCode == SCAN_PAGE_UP)) {
+    mUi.ScrollLinesFromBottom += 6;
+    AgentUiRender ();
+    return FALSE;
+  }
+
+  if (mUi.UseGop && (Key->ScanCode == SCAN_PAGE_DOWN)) {
+    mUi.ScrollLinesFromBottom -= 6;
+    if (mUi.ScrollLinesFromBottom < 0) {
+      mUi.ScrollLinesFromBottom = 0;
+    }
+
+    AgentUiRender ();
+    return FALSE;
+  }
+
+  if (Key->ScanCode == SCAN_LEFT) {
+    if (mUi.CurrentCursorPos > 0) {
+      mUi.CurrentCursorPos = Utf8PrevCharPos (mUi.CurrentInput, mUi.CurrentCursorPos);
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  if (Key->ScanCode == SCAN_RIGHT) {
+    if (mUi.CurrentCursorPos < mUi.CurrentInputLen) {
+      mUi.CurrentCursorPos = Utf8NextCharPos (mUi.CurrentInput, mUi.CurrentInputLen, mUi.CurrentCursorPos);
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  if (Key->ScanCode == SCAN_HOME) {
+    mUi.CurrentCursorPos = 0;
+    AgentUiRender ();
+    return FALSE;
+  }
+
+  if (Key->ScanCode == SCAN_END) {
+    mUi.CurrentCursorPos = mUi.CurrentInputLen;
+    AgentUiRender ();
+    return FALSE;
+  }
+
+  if (Key->ScanCode == SCAN_DELETE) {
+    if (InputDeleteAtCursor ()) {
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  if ((Key->UnicodeChar == L'\b') || (Key->UnicodeChar == 0x7F)) {
+    if (InputBackspaceAtCursor ()) {
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  if ((Key->UnicodeChar == L'\r') || (Key->UnicodeChar == L'\n')) {
+    if (mUi.CurrentInputLen > 0) {
+      CopyUtf8Safe (mUi.QueuedPrompt, sizeof (mUi.QueuedPrompt), mUi.CurrentInput);
+      mUi.HasQueuedPrompt = TRUE;
+      InputReset ();
+      AgentUiRender ();
+    }
+
+    return FALSE;
+  }
+
+  if ((Key->UnicodeChar >= 0x20) && (Key->UnicodeChar <= 0x7E)) {
+    CHAR8  Ch = (CHAR8)Key->UnicodeChar;
+    if (InputInsertBytesAtCursor (&Ch, 1)) {
+      AgentUiRender ();
+    }
+  }
+
+  return FALSE;
 }
 
 STATIC
@@ -10436,35 +11056,27 @@ AgentUiPollCancel (
     return TRUE;
   }
 
-  ZeroMem (&KeyData, sizeof (KeyData));
-  if (mUi.ConInEx != NULL) {
-    Status = mUi.ConInEx->ReadKeyStrokeEx (mUi.ConInEx, &KeyData);
-    Key    = KeyData.Key;
-  } else if (gST->ConIn != NULL) {
-    Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
-  } else {
-    return FALSE;
-  }
+  {
+    UINTN  KeyIdx;
+    for (KeyIdx = 0; KeyIdx < 8U; KeyIdx++) {
+      ZeroMem (&KeyData, sizeof (KeyData));
+      if (mUi.ConInEx != NULL) {
+        Status = mUi.ConInEx->ReadKeyStrokeEx (mUi.ConInEx, &KeyData);
+        Key    = KeyData.Key;
+      } else if (gST->ConIn != NULL) {
+        Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+      } else {
+        return FALSE;
+      }
 
-  if (EFI_ERROR (Status)) {
-    return FALSE;
-  }
+      if (EFI_ERROR (Status)) {
+        break;
+      }
 
-  if (Key.ScanCode == SCAN_ESC) {
-    mUi.CancelRequested = TRUE;
-    return TRUE;
-  }
-
-  if (mUi.UseGop && (Key.ScanCode == SCAN_PAGE_UP)) {
-    mUi.ScrollLinesFromBottom += 6;
-    AgentUiRender ();
-  } else if (mUi.UseGop && (Key.ScanCode == SCAN_PAGE_DOWN)) {
-    mUi.ScrollLinesFromBottom -= 6;
-    if (mUi.ScrollLinesFromBottom < 0) {
-      mUi.ScrollLinesFromBottom = 0;
+      if (HandleComposerKeyWhileBusy (&KeyData, &Key)) {
+        return TRUE;
+      }
     }
-
-    AgentUiRender ();
   }
 
   return FALSE;

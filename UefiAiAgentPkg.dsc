@@ -7,7 +7,7 @@
 [Defines]
   PLATFORM_NAME                  = UefiAiAgent
   PLATFORM_GUID                  = C3D4E5F6-7A8B-4C9D-8E1F-2A3B4C5D6E7F
-  PLATFORM_VERSION               = 2.2
+  PLATFORM_VERSION               = 2.3
   DSC_SPECIFICATION              = 0x00010006
   OUTPUT_DIRECTORY               = Build/UefiAiAgent
   SUPPORTED_ARCHITECTURES        = X64

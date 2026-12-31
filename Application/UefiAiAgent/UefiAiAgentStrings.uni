@@ -94,10 +94,10 @@
 // --- Chat cards & actions ---
 #string STR_CARD_THINKING        #language zh-CN "思考过程"
                                  #language en-US "Thinking"
-#string STR_CARD_CALL_FMT        #language zh-CN ">_ 调用 %a"
-                                 #language en-US ">_ Call %a"
-#string STR_CARD_RESULT_FMT      #language zh-CN ">_ %a 结果"
-                                 #language en-US ">_ %a result"
+#string STR_CARD_CALL_FMT        #language zh-CN "调用 %a"
+                                 #language en-US "Call %a"
+#string STR_CARD_RESULT_FMT      #language zh-CN "%a 结果"
+                                 #language en-US "%a result"
 #string STR_BTN_COPY             #language zh-CN "复制"
                                  #language en-US "Copy"
 #string STR_BTN_EXPAND           #language zh-CN "展开"
@@ -382,6 +382,8 @@
                                  #language en-US "[Y] Approve"
 #string STR_CONFIRM_DENY         #language zh-CN "[N / ESC] 拒绝"
                                  #language en-US "[N / ESC] Deny"
+#string STR_QUEUED_PREFIX_FMT    #language zh-CN "已排队: %a ×"
+                                 #language en-US "Queued: %a ×"
 
 // --- Resume session modal ---
 #string STR_RESUME_TITLE         #language zh-CN "恢复历史会话 (RESUME SESSION)"

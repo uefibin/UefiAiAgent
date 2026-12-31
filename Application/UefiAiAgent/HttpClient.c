@@ -2174,6 +2174,35 @@ ComputeElapsedSecSince (
   return (UINT32)(NowSec - StartSec);
 }
 
+VOID
+AgentNetDbgLog (
+  IN CONST CHAR8  *Line
+  )
+{
+  if ((Line != NULL) && (*Line != '\0')) {
+    NetDbgLine ("%a", Line);
+  }
+}
+
+extern
+EFI_STATUS
+AgentNonBlockHttpPostStream (
+  IN  CONST AGENT_CONFIG     *Config,
+  IN  CONST CHAR8            *EffectiveUrl,
+  IN  CONST CHAR8            *OrigUrl,
+  IN  BOOLEAN                UsingProxy,
+  IN  BOOLEAN                EffectiveTlsVerify,
+  IN  CONST CHAR8            *BearerToken OPTIONAL,
+  IN  CONST CHAR8            *JsonBody OPTIONAL,
+  IN  UINTN                  JsonBodyLen,
+  IN  AGENT_HTTP_STAGE_CB    StageCb       OPTIONAL,
+  IN  AGENT_HTTP_CANCEL_CB   CancelCb      OPTIONAL,
+  IN  VOID                   *CbContext    OPTIONAL,
+  IN  AGENT_HTTP_STREAM_CB   StreamCb      OPTIONAL,
+  IN  VOID                   *StreamContext OPTIONAL,
+  OUT AGENT_HTTP_RESPONSE    *Response
+  );
+
 EFI_STATUS
 AgentHttpPostJsonStream (
   IN  CONST AGENT_CONFIG     *Config,
@@ -2332,6 +2361,41 @@ AgentHttpPostJsonStream (
     StageCb ("Locating network stack...", CbContext);
   }
 
+  // Prefer native non-blocking TCP4/TLS/DNS4 HTTP engine so the UI stays 60Hz interactive
+  // throughout DNS, TLS handshake, LLM wait, and SSE streaming.
+  if (!Config->PreferIpv6) {
+    EFI_STATUS  NbSt = AgentNonBlockHttpPostStream (
+                         Config,
+                         EffectiveUrl,
+                         Url,
+                         UsingProxy,
+                         EffectiveTlsVerify,
+                         BearerToken,
+                         JsonBody,
+                         JsonBodyLen,
+                         StageCb,
+                         CancelCb,
+                         CbContext,
+                         StreamCb,
+                         StreamContext,
+                         Response
+                         );
+    if (NbSt != EFI_UNSUPPORTED) {
+      NetDbgLine (
+        "[HTTP] NonBlock -> %r HttpStatus=%u BodyLen=%u Trunc=%u Err=%a",
+        NbSt,
+        (UINT32)Response->StatusCode,
+        (UINT32)Response->BodyLength,
+        Response->Truncated ? 1U : 0U,
+        (Response->ErrorDetail[0] != '\0') ? Response->ErrorDetail : (Response->Truncated ? Response->TruncateReason : "-")
+        );
+      SaveNetDebugLogToEsp ();
+      return NbSt;
+    }
+
+    NetDbgLine ("[HTTP] NonBlock unsupported; falling back to HttpDxe");
+  }
+
   Status = ExtractHostHeaderFromUrl (EffectiveUrl, HostHdr, sizeof (HostHdr));
   if (EFI_ERROR (Status)) {
     AsciiSPrint (Response->ErrorDetail, sizeof (Response->ErrorDetail), "Invalid URL format");
@@ -2368,7 +2432,7 @@ AgentHttpPostJsonStream (
   ReqHeaders[ReqHeaderCount].FieldValue = "close";
   ReqHeaderCount++;
   ReqHeaders[ReqHeaderCount].FieldName  = "User-Agent";
-  ReqHeaders[ReqHeaderCount].FieldValue = "UefiAiAgent/2.0";
+  ReqHeaders[ReqHeaderCount].FieldValue = "UefiAiAgent/2.3";
   ReqHeaderCount++;
 
   if (UsingProxy) {

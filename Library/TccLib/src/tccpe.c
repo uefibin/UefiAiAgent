@@ -2242,8 +2242,13 @@ static void pe_set_options(TCCState * s1, struct pe_info *pe)
     if (s1->pe_file_align != 0)
         pe->file_align = s1->pe_file_align;
 
-    if ((pe->subsystem >= 10) && (pe->subsystem <= 12))
-        pe->imagebase = 0;
+    if ((pe->subsystem >= 10) && (pe->subsystem <= 13)) {
+        if (pe->subsystem <= 12)
+            pe->imagebase = 0;
+        s1->pe_dll_characteristics |=
+            IMAGE_DLLCHARACTERISTICS_NX_COMPAT |
+            IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE;
+    }
 
     if (s1->has_text_addr)
         pe->imagebase = s1->text_addr;

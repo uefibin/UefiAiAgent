@@ -1488,15 +1488,37 @@ OpenVolumeAndNormPath (
     }
   }
 
-  Norm = (*P == '\0') ? AgentAsciiStrDup ("\\") : AgentAsciiStrDup (P);
-  if (Norm == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
+  {
+    UINTN  RawLen = AsciiStrLen (P);
+    UINTN  OutIdx = 0;
 
-  for (I = 0; Norm[I] != '\0'; I++) {
-    if (Norm[I] == '/') {
-      Norm[I] = '\\';
+    Norm = AllocateZeroPool (RawLen + 2U);
+    if (Norm == NULL) {
+      return EFI_OUT_OF_RESOURCES;
     }
+
+    if (*P == '\0') {
+      Norm[OutIdx++] = '\\';
+    } else {
+      if ((*P != '\\') && (*P != '/')) {
+        Norm[OutIdx++] = '\\';
+      }
+
+      for (I = 0; P[I] != '\0'; I++) {
+        CHAR8  Ch = (P[I] == '/') ? '\\' : P[I];
+        if ((Ch == '\\') && (OutIdx > 0) && (Norm[OutIdx - 1] == '\\')) {
+          continue;
+        }
+
+        Norm[OutIdx++] = Ch;
+      }
+
+      while ((OutIdx > 1) && (Norm[OutIdx - 1] == '\\')) {
+        OutIdx--;
+      }
+    }
+
+    Norm[OutIdx] = '\0';
   }
 
   if (AgentAsciiStrStr (Norm, "..") != NULL) {
@@ -1560,6 +1582,148 @@ OpenVolumeAndNormPath (
     }
   }
 
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+OpenPathRobust (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CONST CHAR16       *Path16,
+  IN  UINT64             Mode,
+  IN  UINT64             Attr,
+  OUT EFI_FILE_PROTOCOL  **OutFile
+  )
+{
+  EFI_STATUS         St;
+  CHAR16             *Copy;
+  CHAR16             *P;
+  EFI_FILE_PROTOCOL  *Cur;
+  EFI_FILE_PROTOCOL  *Next;
+
+  *OutFile = NULL;
+  if ((Root == NULL) || (Path16 == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  St = Root->Open (Root, OutFile, (CHAR16 *)Path16, Mode, Attr);
+  if (!EFI_ERROR (St) && (*OutFile != NULL)) {
+    return EFI_SUCCESS;
+  }
+
+  if ((StrCmp (Path16, L"\\") == 0) || (Path16[0] == L'\0')) {
+    return St;
+  }
+
+  Copy = AllocateCopyPool ((StrLen (Path16) + 1) * sizeof (CHAR16), Path16);
+  if (Copy == NULL) {
+    return St;
+  }
+
+  P   = Copy;
+  Cur = Root;
+  while (*P == L'\\') {
+    P++;
+  }
+
+  while (*P != L'\0') {
+    CHAR16   *Seg = P;
+    BOOLEAN  IsLast;
+    UINT64   SegMode;
+    UINT64   SegAttr;
+
+    while ((*P != L'\0') && (*P != L'\\')) {
+      P++;
+    }
+
+    if (*P == L'\\') {
+      *P++ = L'\0';
+      while (*P == L'\\') {
+        P++;
+      }
+
+      IsLast = (*P == L'\0');
+    } else {
+      IsLast = TRUE;
+    }
+
+    if (*Seg == L'\0') {
+      break;
+    }
+
+    Next    = NULL;
+    SegMode = IsLast ? Mode : EFI_FILE_MODE_READ;
+    SegAttr = IsLast ? Attr : 0;
+    St      = Cur->Open (Cur, &Next, Seg, SegMode, SegAttr);
+    if (EFI_ERROR (St) || (Next == NULL)) {
+      if (Cur != Root) {
+        Cur->Close (Cur);
+      }
+
+      FreePool (Copy);
+      return EFI_ERROR (St) ? St : EFI_NOT_FOUND;
+    }
+
+    if (Cur != Root) {
+      Cur->Close (Cur);
+    }
+
+    Cur = Next;
+    if (IsLast) {
+      FreePool (Copy);
+      *OutFile = Cur;
+      return EFI_SUCCESS;
+    }
+  }
+
+  if (Cur != Root) {
+    Cur->Close (Cur);
+  }
+
+  FreePool (Copy);
+  return St;
+}
+
+STATIC
+EFI_STATUS
+GetFileInfoSafe (
+  IN  EFI_FILE_PROTOCOL  *File,
+  OUT EFI_FILE_INFO      **OutInfo
+  )
+{
+  UINTN          InfoSz;
+  EFI_FILE_INFO  *Fi;
+  EFI_STATUS     St;
+
+  *OutInfo = NULL;
+  if (File == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  InfoSz = sizeof (EFI_FILE_INFO) + 512U;
+  Fi     = AllocateZeroPool (InfoSz);
+  if (Fi == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  St = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Fi);
+  if (St == EFI_BUFFER_TOO_SMALL) {
+    FreePool (Fi);
+    Fi = AllocateZeroPool (InfoSz + 64U);
+    if (Fi == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    InfoSz += 64U;
+    St = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Fi);
+  }
+
+  if (EFI_ERROR (St)) {
+    FreePool (Fi);
+    return St;
+  }
+
+  *OutInfo = Fi;
   return EFI_SUCCESS;
 }
 
@@ -1637,10 +1801,20 @@ LuaFsVolumes (
     if (!EFI_ERROR (gBS->HandleProtocol (Handles[I], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Sfs)) &&
         (Sfs != NULL) && !EFI_ERROR (Sfs->OpenVolume (Sfs, &Root)) && (Root != NULL))
     {
-      St = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &InfoSz, NULL);
-      if ((St == EFI_BUFFER_TOO_SMALL) && (InfoSz > 0)) {
-        Info = AllocateZeroPool (InfoSz);
-        if ((Info != NULL) && !EFI_ERROR (Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &InfoSz, Info))) {
+      InfoSz = sizeof (EFI_FILE_SYSTEM_INFO) + 256U;
+      Info   = AllocateZeroPool (InfoSz);
+      if (Info != NULL) {
+        St = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &InfoSz, Info);
+        if (St == EFI_BUFFER_TOO_SMALL) {
+          FreePool (Info);
+          InfoSz += 64U;
+          Info    = AllocateZeroPool (InfoSz);
+          if (Info != NULL) {
+            St = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &InfoSz, Info);
+          }
+        }
+
+        if ((Info != NULL) && !EFI_ERROR (St)) {
           lua_pushinteger (L, (lua_Integer)(Info->VolumeSize / (1024ULL * 1024ULL)));
           lua_setfield (L, -2, "size_mb");
           lua_pushinteger (L, (lua_Integer)(Info->FreeSpace / (1024ULL * 1024ULL)));
@@ -1694,7 +1868,7 @@ LuaFsList (
   if ((StrCmp (Path16, L"\\") == 0) || (StrCmp (Path16, L"") == 0)) {
     Dir = Root;
   } else {
-    St = Root->Open (Root, &Dir, Path16, EFI_FILE_MODE_READ, 0);
+    St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ, 0, &Dir);
     if (EFI_ERROR (St) || (Dir == NULL)) {
       Root->Close (Root);
       FreePool (Path16);
@@ -1773,7 +1947,6 @@ LuaFsStat (
   BOOLEAN            IsEsp    = FALSE;
   CHAR16             *Path16  = NULL;
   EFI_FILE_INFO      *Fi      = NULL;
-  UINTN              InfoSz   = 0;
   EFI_STATUS         St;
 
   St = OpenVolumeAndNormPath (RawPath, &Root, &FsH, &IsEsp, &Path16);
@@ -1784,7 +1957,7 @@ LuaFsStat (
     return 1;
   }
 
-  St = Root->Open (Root, &File, Path16, EFI_FILE_MODE_READ, 0);
+  St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ, 0, &File);
   if (EFI_ERROR (St) || (File == NULL)) {
     Root->Close (Root);
     FreePool (Path16);
@@ -1798,19 +1971,12 @@ LuaFsStat (
   lua_pushboolean (L, 1);
   lua_setfield (L, -2, "exists");
 
-  St = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, NULL);
-  if ((St == EFI_BUFFER_TOO_SMALL) && (InfoSz > 0)) {
-    Fi = AllocateZeroPool (InfoSz);
-    if ((Fi != NULL) && !EFI_ERROR (File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Fi))) {
-      lua_pushboolean (L, ((Fi->Attribute & EFI_FILE_DIRECTORY) != 0) ? 1 : 0);
-      lua_setfield (L, -2, "is_dir");
-      lua_pushinteger (L, (lua_Integer)Fi->FileSize);
-      lua_setfield (L, -2, "size");
-    }
-
-    if (Fi != NULL) {
-      FreePool (Fi);
-    }
+  if (!EFI_ERROR (GetFileInfoSafe (File, &Fi)) && (Fi != NULL)) {
+    lua_pushboolean (L, ((Fi->Attribute & EFI_FILE_DIRECTORY) != 0) ? 1 : 0);
+    lua_setfield (L, -2, "is_dir");
+    lua_pushinteger (L, (lua_Integer)Fi->FileSize);
+    lua_setfield (L, -2, "size");
+    FreePool (Fi);
   }
 
   File->Close (File);
@@ -1835,7 +2001,6 @@ LuaFsRead (
   BOOLEAN            IsEsp    = FALSE;
   CHAR16             *Path16  = NULL;
   EFI_FILE_INFO      *Fi      = NULL;
-  UINTN              InfoSz   = 0;
   UINT64             FileSize = 0;
   UINTN              ReadLen;
   UINT8              *Buf;
@@ -1846,41 +2011,40 @@ LuaFsRead (
     return LuaErrFmt (L, "fs.read cannot open '%a': %r", RawPath, St);
   }
 
-  St = Root->Open (Root, &File, Path16, EFI_FILE_MODE_READ, 0);
+  St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ, 0, &File);
   if (EFI_ERROR (St) || (File == NULL)) {
     Root->Close (Root);
     FreePool (Path16);
     return LuaErrFmt (L, "fs.read failed to open '%a': %r", RawPath, St);
   }
 
-  St = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, NULL);
-  if ((St == EFI_BUFFER_TOO_SMALL) && (InfoSz > 0)) {
-    Fi = AllocateZeroPool (InfoSz);
-    if ((Fi != NULL) && !EFI_ERROR (File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Fi))) {
-      FileSize = Fi->FileSize;
-    }
-
-    if (Fi != NULL) {
-      FreePool (Fi);
-    }
-  }
-
-  if (Offset >= FileSize) {
-    File->Close (File);
-    Root->Close (Root);
-    FreePool (Path16);
-    lua_pushlstring (L, "", 0);
-    return 1;
+  if (!EFI_ERROR (GetFileInfoSafe (File, &Fi)) && (Fi != NULL)) {
+    FileSize = Fi->FileSize;
+    FreePool (Fi);
   }
 
   {
-    UINT64  Avail = FileSize - Offset;
-    UINT64  Want  = (ReqLen < Avail) ? ReqLen : Avail;
-    if (Want > LUA_FS_MAX_BYTES) {
-      Want = LUA_FS_MAX_BYTES;
+    BOOLEAN  DirectFallback = (FileSize == 0) && (Offset == 0);
+
+    if (!DirectFallback && (Offset >= FileSize)) {
+      File->Close (File);
+      Root->Close (Root);
+      FreePool (Path16);
+      lua_pushlstring (L, "", 0);
+      return 1;
     }
 
-    ReadLen = (UINTN)Want;
+    if (DirectFallback) {
+      ReadLen = (ReqLen > LUA_FS_MAX_BYTES) ? (UINTN)LUA_FS_MAX_BYTES : (UINTN)ReqLen;
+    } else {
+      UINT64  Avail = FileSize - Offset;
+      UINT64  Want  = (ReqLen < Avail) ? ReqLen : Avail;
+      if (Want > LUA_FS_MAX_BYTES) {
+        Want = LUA_FS_MAX_BYTES;
+      }
+
+      ReadLen = (UINTN)Want;
+    }
   }
 
   Buf = AllocatePool ((ReadLen > 0) ? ReadLen : 1);
@@ -1951,17 +2115,17 @@ LuaFsWrite (
   }
 
   if (Append) {
-    St = Root->Open (Root, &File, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
+    St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0, &File);
     if (!EFI_ERROR (St) && (File != NULL)) {
       File->SetPosition (File, 0xFFFFFFFFFFFFFFFFULL);
     }
   } else {
     EFI_FILE_PROTOCOL  *Old = NULL;
-    if (!EFI_ERROR (Root->Open (Root, &Old, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) && (Old != NULL)) {
+    if (!EFI_ERROR (OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0, &Old)) && (Old != NULL)) {
       Old->Delete (Old);
     }
 
-    St = Root->Open (Root, &File, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
+    St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0, &File);
   }
 
   if (EFI_ERROR (St) || (File == NULL)) {
@@ -2053,7 +2217,7 @@ LuaFsDelete (
     return LuaErrFmt (L, "fs.delete cannot open volume: %r", St);
   }
 
-  St = Root->Open (Root, &File, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
+  St = OpenPathRobust (Root, Path16, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0, &File);
   if (EFI_ERROR (St) || (File == NULL)) {
     Root->Close (Root);
     FreePool (Path16);
@@ -3615,6 +3779,15 @@ ToolExecLuaExec (
 
       lua_setglobal (L, "arg");
 
+      AgentRuntimeLog (
+        "LUA_PRE",
+        "src=%a ro=%u len=%u",
+        (ScriptPath != NULL && *ScriptPath != '\0') ? ScriptPath : "<inline>",
+        Ctx->ReadOnly ? 1U : 0U,
+        (UINT32)CodeLen
+        );
+      AgentRuntimeLogBlock ("LUA_SRC", "lua_code", CodeBuf, 2048U);
+
       RunStatus = luaL_loadbufferx (L, CodeBuf, (size_t)CodeLen, ChunkName, "t");
       if (RunStatus == LUA_OK) {
         RunStatus = lua_pcall (L, 0, 1, 0);
@@ -3651,6 +3824,16 @@ ToolExecLuaExec (
     gBS->CloseEvent (Ctx->WatchdogTimer);
     Ctx->WatchdogTimer = NULL;
   }
+
+  AgentRuntimeLog (
+    "LUA_POST",
+    "rc=%d ms=%lu peak=%u mut=%u err=%a",
+    RunStatus,
+    ElapsedMs,
+    (UINT32)Ctx->MemPeak,
+    Ctx->Mutations,
+    (RunStatus != LUA_OK) ? ErrMsg : ""
+    );
 
   if ((Ctx->Mutations > 0) || (!Ctx->ReadOnly && (RunStatus == LUA_OK))) {
     CHAR8  Detail[128];

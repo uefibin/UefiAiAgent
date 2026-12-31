@@ -156,3 +156,35 @@ AgentWriteFileToEsp (
   IN CONST VOID    *Buffer,
   IN UINTN         Size
   );
+
+#define AGENT_RUNTIME_LOG_PATH       L"\\EFI\\AiAgent\\runtime.log"
+#define AGENT_RUNTIME_LOG_MAX_BYTES  (256U * 1024U)
+
+EFI_STATUS
+AgentAppendFileToEsp (
+  IN CONST CHAR16  *Path,
+  IN CONST VOID    *Buffer,
+  IN UINTN         Size,
+  IN UINTN         MaxBytesTrim
+  );
+
+VOID
+AgentRuntimeLogInit (
+  IN CONST CHAR8  *Banner
+  );
+
+VOID
+EFIAPI
+AgentRuntimeLog (
+  IN CONST CHAR8  *Tag,
+  IN CONST CHAR8  *Format,
+  ...
+  );
+
+VOID
+AgentRuntimeLogBlock (
+  IN CONST CHAR8  *Tag,
+  IN CONST CHAR8  *Label,
+  IN CONST CHAR8  *Text,
+  IN UINTN        MaxLen
+  );

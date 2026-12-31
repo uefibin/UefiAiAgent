@@ -30,6 +30,8 @@ EFI_STATUS EFIAPI ToolExecStorageSmart (IN CONST JSON_VALUE *Args, OUT AGENT_STR
 EFI_STATUS EFIAPI ToolExecFsList (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecFsRead (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecFsWrite (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
+EFI_STATUS EFIAPI ToolExecFsFind (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
+EFI_STATUS EFIAPI ToolExecFsGrep (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecNvramList (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecNvramGet (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
 EFI_STATUS EFIAPI ToolExecNvramSet (IN CONST JSON_VALUE *Args, OUT AGENT_STRBUF *ResultJson);
@@ -334,6 +336,20 @@ STATIC CONST AGENT_TOOL_DEF  mToolTable[] = {
     ToolExecFsWrite
   },
   {
+    "fs_find",
+    "Recursively find files/dirs on ESP or fsN: volume by wildcard or substring pattern (bounded depth, result limit, timeout, ESC cancel, safe handle cleanup).",
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Root dir e.g. \\\\EFI\\\\AiAgent or fs1:\\\\EFI\"},\"volume\":{\"type\":\"integer\"},\"pattern\":{\"type\":\"string\",\"description\":\"Optional case-insensitive wildcard (* ?) or substring match on filename\"},\"max_depth\":{\"type\":\"integer\",\"description\":\"1..16 (default 6)\"},\"max_results\":{\"type\":\"integer\",\"description\":\"1..500 (default 100)\"},\"timeout_sec\":{\"type\":\"integer\",\"description\":\"1..60 (default 15)\"}},\"required\":[]}",
+    TOOL_SAFE_READONLY,
+    ToolExecFsFind
+  },
+  {
+    "fs_grep",
+    "Recursively search file contents on ESP or fsN: volume for a text query with line numbers and snippets (bounded hits/file size/depth, timeout, ESC cancel, safe handle cleanup).",
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File or root dir e.g. \\\\EFI\\\\AiAgent or fs1:\\\\src\"},\"volume\":{\"type\":\"integer\"},\"query\":{\"type\":\"string\",\"description\":\"Text string to search for\"},\"ignore_case\":{\"type\":\"boolean\",\"description\":\"Case-insensitive search (default true)\"},\"ext\":{\"type\":\"string\",\"description\":\"Optional comma-separated extension filter e.g. .c,.h,.inf\"},\"include_binary\":{\"type\":\"boolean\",\"description\":\"Search binary files too (default false)\"},\"max_depth\":{\"type\":\"integer\",\"description\":\"1..16 (default 8)\"},\"max_hits\":{\"type\":\"integer\",\"description\":\"1..100 (default 30)\"},\"max_file_kb\":{\"type\":\"integer\",\"description\":\"1..8192 (default 1024)\"},\"context_chars\":{\"type\":\"integer\",\"description\":\"0..400 (default 120)\"},\"timeout_sec\":{\"type\":\"integer\",\"description\":\"1..60 (default 20)\"}},\"required\":[\"query\"]}",
+    TOOL_SAFE_READONLY,
+    ToolExecFsGrep
+  },
+  {
     "nvram_list",
     "List UEFI NVRAM variables (optionally filtered by prefix such as 'Boot').",
     "{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"description\":\"Optional name prefix filter\"}},\"required\":[]}",
@@ -412,15 +428,15 @@ STATIC CONST AGENT_TOOL_DEF  mToolTable[] = {
   },
   {
     "c_compile",
-    "Compile C source directly inside UEFI into a PE32+ X64 .efi image using embedded TinyCC (zero external toolchain). Built-in headers: <uefi.h>, <stdint.h>, <stddef.h>, <stdbool.h>, <stdarg.h>, <limits.h>, <stdio.h>, <stdlib.h>, <string.h>. Auto CRT wraps EfiMain, efi_main, or main(argc, argv) with printf/malloc/memcpy/UEFI globals (gImageHandle/gST/gBS/gRT) and inline asm helpers (io_in8..32/io_out8..32/rdmsr/wrmsr/rdtsc/cpuid_ex). Omit output_path and set run=false for syntax-check only; set run=true to execute in memory and capture ConOut output. Avoid compiling raw hardware/USB probes when a safe built-in tool (usb_list/pci_scan/mem_read) already covers the task.",
-    "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Inline C source code\"},\"source_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to a .c file\"},\"output_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to save compiled .efi\"},\"subsystem\":{\"type\":\"string\",\"enum\":[\"efiapp\",\"efiboot\",\"efiruntime\"]},\"entry\":{\"type\":\"string\",\"description\":\"auto (default), EfiMain, efi_main, main, or custom symbol\"},\"include_dir\":{\"type\":\"string\",\"description\":\"Optional extra include directory\"},\"no_crt\":{\"type\":\"boolean\",\"description\":\"Omit built-in UEFI CRT wrapper\"},\"run\":{\"type\":\"boolean\",\"description\":\"Load and start compiled image in memory and capture ConOut\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments when run=true\"}},\"required\":[]}",
+    "Compile C source directly inside UEFI into a PE32+ X64 .efi image using embedded TinyCC (zero external toolchain). Built-in headers: <uefi.h>, <stdint.h>, <stddef.h>, <stdbool.h>, <stdarg.h>, <limits.h>, <stdio.h>, <stdlib.h>, <string.h>. Auto CRT wraps EfiMain, efi_main, or main(argc, argv) with printf/sprintf/malloc/memcpy/UEFI globals (gImageHandle/gST/gBS/gRT) and inline asm helpers (io_in8..32/io_out8..32/rdmsr/wrmsr/rdtsc/cpuid_ex). Omit output_path and set run=false for syntax-check only; set run=true to execute in memory and capture ConOut output (protected by CPU exception + timer timeout/ESC kill). Prefer built-in fs_find/fs_grep for searching files instead of writing custom C directory walkers.",
+    "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Inline C source code\"},\"source_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to a .c file\"},\"output_path\":{\"type\":\"string\",\"description\":\"Optional ESP/fsN: path to save compiled .efi\"},\"subsystem\":{\"type\":\"string\",\"enum\":[\"efiapp\",\"efiboot\",\"efiruntime\"]},\"entry\":{\"type\":\"string\",\"description\":\"auto (default), EfiMain, efi_main, main, or custom symbol\"},\"include_dir\":{\"type\":\"string\",\"description\":\"Optional extra include directory\"},\"no_crt\":{\"type\":\"boolean\",\"description\":\"Omit built-in UEFI CRT wrapper\"},\"run\":{\"type\":\"boolean\",\"description\":\"Load and start compiled image in memory and capture ConOut\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments when run=true\"},\"timeout_sec\":{\"type\":\"integer\",\"description\":\"Execution timeout in seconds (1..300, default 30)\"}},\"required\":[]}",
     TOOL_MUTATING,
     ToolExecCCompile
   },
   {
     "efi_run",
-    "Load and execute an existing .efi image from ESP/fsN: via LoadImage/StartImage and capture ConOut/StdErr output (zero Shell dependency; requires confirmation).",
-    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"ESP or fsN: path to .efi image\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments passed in LoadOptions\"}},\"required\":[\"path\"]}",
+    "Load and execute an existing .efi image from ESP/fsN: via LoadImage/StartImage and capture ConOut/StdErr output (protected by CPU exception + timer timeout/ESC kill; zero Shell dependency; requires confirmation).",
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"ESP or fsN: path to .efi image\"},\"args\":{\"type\":\"string\",\"description\":\"Optional command line arguments passed in LoadOptions\"},\"timeout_sec\":{\"type\":\"integer\",\"description\":\"Execution timeout in seconds (1..300, default 30)\"}},\"required\":[\"path\"]}",
     TOOL_HIGH_RISK,
     ToolExecEfiRun
   },

@@ -148,6 +148,16 @@ UefiMain (
   AgentConfigLoad (Config);
   AgentStrInit (Config->Language);
   CollectBasicTelemetry (&Telemetry);
+  AgentRuntimeLogInit ("UefiAiAgent");
+  AgentRuntimeLog (
+    "BOOT",
+    "vendor=%a model=%a stream=%u ro=%u ctx_kb=%u",
+    Telemetry.FirmwareVendor,
+    Config->Model,
+    Config->StreamEnabled ? 1U : 0U,
+    Config->ReadOnlyMode ? 1U : 0U,
+    Config->ContextMaxKb
+    );
 
   // Bring up GOP UI immediately so the user sees the interface without waiting on DHCP/USB.
   AgentUiInit (Config);
@@ -171,6 +181,14 @@ UefiMain (
   NetSt = AgentNetEnsureConnectedEx (Config, TRUE, OnStartupStage, AgentUiPollCancel, NULL);
 
   CollectNetTelemetry (&Telemetry);
+  AgentRuntimeLog (
+    "NET",
+    "init=%r link=%u ip=%a tls_ca=%u",
+    NetSt,
+    Telemetry.LinkUp ? 1U : 0U,
+    Telemetry.Ipv4Addr,
+    CaState.CaLoaded ? 1U : 0U
+    );
   AgentUiSetTelemetry (&Telemetry);
   AgentUiRefreshPointers ();
   AgentUiSetBusyPump (FALSE);
@@ -251,6 +269,7 @@ UefiMain (
     AgentUiRender ();
   }
 
+  AgentRuntimeLog ("EXIT", "clean shutdown");
   AgentCoreShutdown (CoreCtx);
   AgentUiShutdown ();
   AgentStrShutdown ();

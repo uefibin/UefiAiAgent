@@ -478,7 +478,7 @@ AgentConfigInitDefaults (
   Config->MaxTokens         = 32768;
   Config->ReasoningEffort   = AGENT_REASONING_OFF;
   CopyAsciiSafe (Config->Language, sizeof (Config->Language), "zh-CN");
-  Config->ContextMaxKb      = 64;
+  Config->ContextMaxKb      = 256;
   Config->AutoCompact       = TRUE;
   Config->StreamEnabled     = FALSE;
   Config->DefaultTlsVerify  = TRUE;
@@ -554,23 +554,23 @@ ApplyGlobalKeyValue (
              (AgentAsciiStriCmp (Key, "max_context_kb") == 0) ||
              (AgentAsciiStriCmp (Key, "context_size_kb") == 0))
   {
-    UINT32  Kb = ParseUint32Value (Val, 64);
+    UINT32  Kb = ParseUint32Value (Val, 256);
     if (Kb < 8U) {
       Kb = 8U;
-    } else if (Kb > 512U) {
-      Kb = 512U;
+    } else if (Kb > 1024U) {
+      Kb = 1024U;
     }
 
     Config->ContextMaxKb = Kb;
   } else if ((AgentAsciiStriCmp (Key, "max_context_bytes") == 0) ||
              (AgentAsciiStriCmp (Key, "context_bytes") == 0))
   {
-    UINT32  Bytes = ParseUint32Value (Val, 64U * 1024U);
+    UINT32  Bytes = ParseUint32Value (Val, 256U * 1024U);
     UINT32  Kb    = (Bytes + 1023U) / 1024U;
     if (Kb < 8U) {
       Kb = 8U;
-    } else if (Kb > 512U) {
-      Kb = 512U;
+    } else if (Kb > 1024U) {
+      Kb = 1024U;
     }
 
     Config->ContextMaxKb = Kb;

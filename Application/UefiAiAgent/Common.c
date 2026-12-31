@@ -1019,3 +1019,260 @@ Cleanup:
 
   return Status;
 }
+
+EFI_STATUS
+AgentAppendFileToEsp (
+  IN CONST CHAR16  *Path,
+  IN CONST VOID    *Buffer,
+  IN UINTN         Size,
+  IN UINTN         MaxBytesTrim
+  )
+{
+  EFI_STATUS         Status;
+  EFI_FILE_PROTOCOL  *Root;
+  EFI_FILE_PROTOCOL  *File;
+  UINT64             Pos;
+  UINTN              WriteSize;
+
+  if ((Path == NULL) || ((Buffer == NULL) && (Size > 0))) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Root = NULL;
+  File = NULL;
+  Pos  = 0;
+
+  Status = AgentOpenEspRoot (&Root);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  EnsureParentDirectories (Root, Path);
+
+  Status = Root->Open (
+                   Root,
+                   &File,
+                   (CHAR16 *)Path,
+                   EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                   0
+                   );
+  if (EFI_ERROR (Status) || (File == NULL)) {
+    goto Cleanup;
+  }
+
+  Status = File->SetPosition (File, 0xFFFFFFFFFFFFFFFFULL);
+  if (!EFI_ERROR (Status)) {
+    (VOID)File->GetPosition (File, &Pos);
+  }
+
+  if ((MaxBytesTrim > 0) && (Pos >= (UINT64)MaxBytesTrim)) {
+    VOID   *OldBuf = NULL;
+    UINTN  OldLen  = 0;
+    UINTN  KeepLen = 32768U;
+
+    File->Close (File);
+    Root->Close (Root);
+    File = NULL;
+    Root = NULL;
+
+    if (!EFI_ERROR (AgentReadFileFromEsp (Path, MaxBytesTrim + 65536U, &OldBuf, &OldLen)) && (OldBuf != NULL)) {
+      if (OldLen > KeepLen) {
+        (VOID)AgentWriteFileToEsp (Path, (CONST UINT8 *)OldBuf + (OldLen - KeepLen), KeepLen);
+      } else {
+        (VOID)AgentWriteFileToEsp (Path, OldBuf, OldLen);
+      }
+
+      FreePool (OldBuf);
+    } else {
+      (VOID)AgentWriteFileToEsp (Path, "", 0);
+    }
+
+    Status = AgentOpenEspRoot (&Root);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Status = Root->Open (
+                     Root,
+                     &File,
+                     (CHAR16 *)Path,
+                     EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                     0
+                     );
+    if (EFI_ERROR (Status) || (File == NULL)) {
+      goto Cleanup;
+    }
+
+    (VOID)File->SetPosition (File, 0xFFFFFFFFFFFFFFFFULL);
+  }
+
+  WriteSize = Size;
+  if (WriteSize > 0) {
+    Status = File->Write (File, &WriteSize, (VOID *)Buffer);
+    if (EFI_ERROR (Status)) {
+      goto Cleanup;
+    }
+  }
+
+  (VOID)File->Flush (File);
+  Status = EFI_SUCCESS;
+
+Cleanup:
+  if (File != NULL) {
+    File->Close (File);
+  }
+
+  if (Root != NULL) {
+    Root->Close (Root);
+  }
+
+  return Status;
+}
+
+STATIC UINT32   mRunLogSeq = 0;
+STATIC BOOLEAN  mInRunLog  = FALSE;
+
+STATIC
+VOID
+FormatRunLogTimestamp (
+  OUT CHAR8  *Out,
+  IN  UINTN  OutSz
+  )
+{
+  EFI_TIME  Now;
+
+  ZeroMem (&Now, sizeof (Now));
+  if (!EFI_ERROR (gRT->GetTime (&Now, NULL)) && (Now.Year > 0)) {
+    AsciiSPrint (
+      Out,
+      OutSz,
+      "%04u-%02u-%02u %02u:%02u:%02u",
+      (UINT32)Now.Year,
+      (UINT32)Now.Month,
+      (UINT32)Now.Day,
+      (UINT32)Now.Hour,
+      (UINT32)Now.Minute,
+      (UINT32)Now.Second
+      );
+  } else {
+    AsciiSPrint (Out, OutSz, "0000-00-00 00:00:00");
+  }
+}
+
+VOID
+AgentRuntimeLogInit (
+  IN CONST CHAR8  *Banner
+  )
+{
+  CHAR8  Line[256];
+  UINTN  Len;
+
+  if (mInRunLog) {
+    return;
+  }
+
+  mInRunLog  = TRUE;
+  mRunLogSeq = 0;
+  Len = AsciiSPrint (
+          Line,
+          sizeof (Line),
+          "\r\n========== START %a (UEFI %u.%u) ==========\r\n",
+          (Banner != NULL) ? Banner : "UefiAiAgent",
+          (UINT32)(gST->Hdr.Revision >> 16),
+          (UINT32)(gST->Hdr.Revision & 0xFFFFU)
+          );
+  DEBUG ((DEBUG_INFO, "%a", Line));
+  (VOID)AgentAppendFileToEsp (AGENT_RUNTIME_LOG_PATH, Line, Len, AGENT_RUNTIME_LOG_MAX_BYTES);
+  mInRunLog = FALSE;
+}
+
+VOID
+EFIAPI
+AgentRuntimeLog (
+  IN CONST CHAR8  *Tag,
+  IN CONST CHAR8  *Format,
+  ...
+  )
+{
+  VA_LIST  Marker;
+  CHAR8    Ts[32];
+  CHAR8    Msg[768];
+  CHAR8    Line[1024];
+  UINTN    Len;
+
+  if (mInRunLog || (Format == NULL)) {
+    return;
+  }
+
+  mInRunLog = TRUE;
+  mRunLogSeq++;
+  FormatRunLogTimestamp (Ts, sizeof (Ts));
+
+  VA_START (Marker, Format);
+  AsciiVSPrint (Msg, sizeof (Msg), Format, Marker);
+  VA_END (Marker);
+
+  Len = AsciiSPrint (
+          Line,
+          sizeof (Line),
+          "[#%u %a] [%a] %a\r\n",
+          mRunLogSeq,
+          Ts,
+          (Tag != NULL) ? Tag : "LOG",
+          Msg
+          );
+  DEBUG ((DEBUG_INFO, "%a", Line));
+  (VOID)AgentAppendFileToEsp (AGENT_RUNTIME_LOG_PATH, Line, Len, AGENT_RUNTIME_LOG_MAX_BYTES);
+  mInRunLog = FALSE;
+}
+
+VOID
+AgentRuntimeLogBlock (
+  IN CONST CHAR8  *Tag,
+  IN CONST CHAR8  *Label,
+  IN CONST CHAR8  *Text,
+  IN UINTN        MaxLen
+  )
+{
+  CHAR8         Ts[32];
+  UINTN         TotalLen;
+  UINTN         LogLen;
+  AGENT_STRBUF  Buf;
+
+  if (mInRunLog) {
+    return;
+  }
+
+  mInRunLog = TRUE;
+  mRunLogSeq++;
+  FormatRunLogTimestamp (Ts, sizeof (Ts));
+
+  TotalLen = (Text != NULL) ? AsciiStrLen (Text) : 0;
+  LogLen   = (TotalLen > MaxLen) ? MaxLen : TotalLen;
+
+  if (!EFI_ERROR (AgentStrBufInit (&Buf, LogLen + 256U))) {
+    AgentStrBufAppendFmt (
+      &Buf,
+      "[#%u %a] [%a] --- BEGIN %a (len=%u, logged=%u) ---\r\n",
+      mRunLogSeq,
+      Ts,
+      (Tag != NULL) ? Tag : "BLK",
+      (Label != NULL) ? Label : "text",
+      (UINT32)TotalLen,
+      (UINT32)LogLen
+      );
+    if ((Text != NULL) && (LogLen > 0)) {
+      AgentStrBufAppendLen (&Buf, Text, LogLen);
+    }
+
+    AgentStrBufAppendFmt (
+      &Buf,
+      "\r\n--- END %a ---\r\n",
+      (Label != NULL) ? Label : "text"
+      );
+    (VOID)AgentAppendFileToEsp (AGENT_RUNTIME_LOG_PATH, Buf.Data, Buf.Length, AGENT_RUNTIME_LOG_MAX_BYTES);
+    AgentStrBufFree (&Buf);
+  }
+
+  mInRunLog = FALSE;
+}

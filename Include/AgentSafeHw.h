@@ -8,6 +8,7 @@
 #pragma once
 
 #include <Uefi.h>
+#include <Protocol/SimpleTextIn.h>
 
 BOOLEAN
 AgentSafeReadMsr64 (
@@ -41,6 +42,27 @@ AgentSafeMemWrite (
   IN  UINT64  Val,
   OUT UINT32  *OutFaultVec OPTIONAL,
   OUT UINT64  *OutErrCode  OPTIONAL
+  );
+
+typedef struct {
+  BOOLEAN  Faulted;
+  BOOLEAN  TimedOut;
+  BOOLEAN  Cancelled;
+  UINT32   ElapsedMs;
+  UINT32   Vector;
+  UINT64   ErrorCode;
+  UINT64   Rip;
+  UINT64   Cr2;
+} AGENT_SAFE_FAULT_INFO;
+
+EFI_STATUS
+AgentSafeStartImage (
+  IN  EFI_HANDLE                      ImageHandle,
+  OUT UINTN                           *ExitDataSize OPTIONAL,
+  OUT CHAR16                          **ExitData    OPTIONAL,
+  IN  UINT32                          TimeoutSec,
+  IN  EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *EscConIn     OPTIONAL,
+  OUT AGENT_SAFE_FAULT_INFO           *FaultInfo    OPTIONAL
   );
 
 CONST CHAR8 *

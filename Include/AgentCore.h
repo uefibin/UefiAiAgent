@@ -30,6 +30,7 @@ typedef struct {
   UINT32             CompactCount;
   CHAR8              LastUserPrompt[512];
   CHAR8              CustomSessionTitle[80];
+  CHAR8              SessionExportPath[96];
   CHAR8              DefaultSystemPrompt[1024];
   CHAR8              *RulesText;
   CHAR8              *MemoryText;
